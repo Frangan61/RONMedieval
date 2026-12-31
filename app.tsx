@@ -285,7 +285,7 @@ function tick(e: Engine, dtMin: number) {
 
   // Repousse des champs
   for (const n of e.nodes) {
-    if (n.regen > 0 && n.stock < n.maxStock) n.stock = Math.min(n.maxStock, n.stock + (n.regen / 60) * dtMin);
+    if (n.regen > 0 && n.stock < n.maxStock) n.stock = Math.round(Math.min(n.maxStock, n.stock + (n.regen / 60) * dtMin) * 1000) / 1000;
   }
 
   // Vagues
@@ -442,9 +442,10 @@ function stepVillager(e: Engine, dtMin: number) {
     const rate = skillRate(n.kind, v.xp[n.kind], e);
     const gain = (rate / 60) * dtMin;
     const space = CARRY_CAP - invTotal(v.inv);
-    const applied = Math.min(gain, space, n.stock);
-    v.inv[n.kind] += applied;
-    n.stock -= applied;
+    let applied = Math.min(gain, space, n.stock);
+    if (space - applied < 1e-6) applied = space; // pas de poussière de virgule flottante : le sac se remplit à 10 pile
+    v.inv[n.kind] = Math.round((v.inv[n.kind] + applied) * 1000) / 1000;
+    n.stock = Math.round((n.stock - applied) * 1000) / 1000;
     v.xp[n.kind] += applied * XP_PER_UNIT[n.kind];
     v.energy = Math.max(0, v.energy - (ENERGY_WORK / 60) * dtMin);
     v.status = `Récolte de ${RES[n.kind].label.toLowerCase()} (${Math.floor(n.stock)} restants ici)`;
@@ -981,22 +982,32 @@ function DirectiveCard({ e, act }: { e: Engine; act: (a: string, payload?: any) 
           <div className="mb-2 text-xs font-semibold">{def.label}</div>
           {e.directive.phase === "collect" ? (
             <div className="flex flex-col gap-3">
-              {(Object.keys(def.need) as ResKey[]).map((k) => (
-                <div key={k}>
-                  <div className="flex justify-between text-[11px] text-white/70">
-                    <span>{RES[k].label}</span>
-                    <span>{Math.floor(e.directive!.filled[k])} / {def.need[k]} (coffre : {Math.floor(e.clan[k])})</span>
+              <div className="mb-1 text-[11px] text-white/50">Le chantier se remplit depuis le coffre de clan. Faites déposer la récolte à la mairie (« Tout au coffre de clan » ou « Aider le chantier »), puis affectez-la ici.</div>
+              {(Object.keys(def.need) as ResKey[]).map((k) => {
+                const filled = Math.floor(e.directive!.filled[k]);
+                const coffre = Math.floor(e.clan[k]);
+                const reste = def.need[k] - filled;
+                return (
+                  <div key={k}>
+                    <div className="flex justify-between text-[11px] text-white/70">
+                      <span>{RES[k].label}</span>
+                      <span>{filled} / {def.need[k]} (coffre de clan : {coffre})</span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded bg-white/10">
+                      <div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, (e.directive!.filled[k] / def.need[k]) * 100)}%` }} />
+                    </div>
+                    {reste <= 0 ? (
+                      <div className="mt-1 text-[11px] text-emerald-300">✔ Quota atteint pour cette ressource.</div>
+                    ) : (
+                      <button className="mt-1 w-full rounded-lg bg-emerald-900/70 px-3 py-2 text-[11px] text-white active:bg-emerald-800 disabled:opacity-40"
+                        disabled={coffre < 1}
+                        onClick={() => act("fund", k)}>
+                        {coffre < 1 ? `Aucun(e) ${RES[k].label.toLowerCase()} dans le coffre de clan` : `Affecter ${Math.min(coffre, reste)} depuis le coffre de clan (anonyme)`}
+                      </button>
+                    )}
                   </div>
-                  <div className="h-2 w-full overflow-hidden rounded bg-white/10">
-                    <div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, (e.directive!.filled[k] / def.need[k]) * 100)}%` }} />
-                  </div>
-                  <button className="mt-1 w-full rounded-lg bg-emerald-900/70 px-3 py-2 text-[11px] text-white active:bg-emerald-800 disabled:opacity-40"
-                    disabled={e.clan[k] < 1}
-                    onClick={() => act("fund", k)}>
-                    Affecter depuis le coffre de clan (anonyme)
-                  </button>
-                </div>
-              ))}
+                );
+              })}
               <button className="rounded-lg bg-red-900/60 px-3 py-2 text-[11px] text-white active:bg-red-800" onClick={() => act("cancelDirective")}>Abandonner (rembourse au coffre)</button>
             </div>
           ) : (
