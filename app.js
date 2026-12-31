@@ -444,7 +444,22 @@ function stepVillager(e: Engine, dtMin: number) {
   }
 }
 
-const STICKY = ["Inventaire", "Épuisé", "épuisé", "Ressources", "Conversion", "Prêt", "Chantier", "Déposé", "Coffre"];
+const STICKY = ["Inventaire", "Épuisé", "épuisé", "Ressources", "Conversion", "Prêt", "Chantier", "Déposé", "Coffre", "Trop loin"];
+
+// Exploration progressive : on ne peut viser qu'une case (10 unités) au-delà
+// de la zone déjà découverte. Impossible de traverser l'inconnu en deux clics.
+function isReachable(revealed: Set<string>, x: number, y: number): boolean {
+  for (const key of revealed) {
+    const ci = key.indexOf(",");
+    const i = Number(key.slice(0, ci));
+    const j = Number(key.slice(ci + 1));
+    const cx = i * 10 + 5, cy = j * 10 + 5;
+    const dx = Math.max(0, Math.abs(x - cx) - 5);
+    const dy = Math.max(0, Math.abs(y - cy) - 5);
+    if (Math.hypot(dx, dy) <= 10) return true;
+  }
+  return false;
+}
 const isSticky = (s: string) => STICKY.some((p) => s.startsWith(p));
 
 function stepMayor(e: Engine, dtMin: number) {
@@ -1194,6 +1209,10 @@ function App() {
     } else {
       const v = eng.villager;
       if (v.hp <= 0) return;
+      if (!isReachable(eng.revealed, x, y)) {
+        v.status = "Trop loin : zone inconnue. Explorez case par case.";
+        return;
+      }
       const g = eng.goblins.find((g) => dist(x, y, g.x, g.y) < 4);
       if (g) { v.task = { kind: "fight", goblinId: g.id }; return; }
       const n = eng.nodes.find((n) => dist(x, y, n.x, n.y) < 3.5 && eng.revealed.has(tileKey(n.x, n.y)));
@@ -1301,6 +1320,7 @@ function App() {
               <ul className="mt-3 space-y-2 text-sm text-white/75">
                 <li>🗺️ <b>Un vrai terrain</b> : des forêts faites de dizaines d'arbres, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer. Tout s'épuise arbre par arbre (seul le blé repousse).</li>
                 <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous.</li>
+                <li>🧭 <b>Exploration case par case</b> : on ne peut viser qu'une case au-delà de sa zone découverte. Impossible de traverser l'inconnu en deux clics.</li>
                 <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel, coffre de clan (anonyme) ou chantier (anonyme).</li>
                 <li>🌱 <b>Le champ</b> n'existe pas au début : c'est une directive du maire, plantée près de la mairie (les semences sont dans le coffre de clan).</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>

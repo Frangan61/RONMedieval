@@ -1,5 +1,5 @@
 // Service worker minimal : met le jeu en cache pour qu'il s'ouvre même hors ligne.
-const CACHE = "ronm-v2";
+const CACHE = "ronm-v3";
 const SHELL = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
