@@ -916,6 +916,22 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         </g>
       )}
 
+      {/* Chantier en cours : cadrillage en pointillés avec avancement (visible comme un bâtiment) */}
+      {e.directive && (() => {
+        const d = e.directive;
+        if (!full && !e.revealed.has(tileKey(d.x, d.y))) return null;
+        const def = BUILDINGS[d.bld];
+        const done = Math.max(0, Math.min(1, (e.clock - (d.endsAt - def.buildMin)) / def.buildMin));
+        return (
+          <g key="site">
+            <rect x={d.x - 5} y={d.y - 4.5} width={10} height={9} rx={0.8} fill="rgba(240,192,64,0.08)"
+              stroke="#f0c040" strokeWidth={0.6} strokeDasharray="1.6 1.2" />
+            <text x={d.x} y={d.y + 2.2} textAnchor="middle" fontSize={5} opacity={0.55}>{def.icon}</text>
+            <text x={d.x} y={d.y - 6} textAnchor="middle" fontSize={2.8} fill="#f0c040">Chantier {Math.round(done * 100)} %</text>
+          </g>
+        );
+      })()}
+
       {/* Bâtiments placés par le maire (construction libre) */}
       {e.builds.map((b, idx) => {
         const vis = !!full || e.revealed.has(tileKey(b.x, b.y));
@@ -1247,6 +1263,24 @@ function PlanCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => vo
           ))}
         </div>
       )}
+    </Card>
+  );
+}
+
+function SiteCard({ e }: { e: Engine }) {
+  const d = e.directive!;
+  const def = BUILDINGS[d.bld];
+  const done = Math.max(0, Math.min(1, (e.clock - (d.endsAt - def.buildMin)) / def.buildMin));
+  const rest = Math.max(0, Math.ceil(d.endsAt - e.clock));
+  return (
+    <Card title="Chantier en cours" tone="amber">
+      <div className="text-sm font-semibold">{def.icon} {def.label}</div>
+      <div className="mt-1 text-xs text-white/70">{def.gain}.</div>
+      <div className="mt-2">
+        <Bar label={`Avancement (${Math.round(done * 100)} %)`} value={done * 100} max={100} color="#f0c040" />
+      </div>
+      <div className="mt-2 text-xs text-white/80">Terminé à {clockLabel(d.endsAt)} ({rest} min de jeu restantes).</div>
+      <div className="mt-1 text-[11px] text-white/50">Financé par le coffre de clan. Un seul chantier à la fois : le suivant pourra être placé dès celui-ci achevé.</div>
     </Card>
   );
 }
@@ -1601,10 +1635,18 @@ function App() {
       pushChat(eng, "systeme", "📍 Le maire a placé un pictogramme sur la carte.");
       return;
     }
+    // Chantier en cours : un clic dessus ouvre son avancement.
+    if (eng.directive && dist(x, y, eng.directive.x, eng.directive.y) < 8) { setModal("chantier"); return; }
   };
 
   const onMapClick = (x: number, y: number) => {
     const eng = engineRef.current;
+    // Chantier en cours : un clic dessus ouvre son avancement (les deux rôles),
+    // sauf si le maire est en train de placer un bâtiment ou un pictogramme.
+    if (eng.directive && !pendingBuild && !pendingPicto && dist(x, y, eng.directive.x, eng.directive.y) < 8) {
+      setModal("chantier");
+      return;
+    }
     if (role === "maire") {
       const m = eng.mayor;
       if (pendingBuild) {
@@ -1811,6 +1853,11 @@ function App() {
             <ClanCard e={e} />
           </Modal>
         )}
+        {modal === "chantier" && e.directive && (
+          <Modal title="🏗️ Chantier en cours" onClose={() => setModal(null)}>
+            <SiteCard e={e} />
+          </Modal>
+        )}
         {modal === "carte" && (
           <Modal title="🗺️ Carte du maire : vue complète" onClose={() => setModal(null)}>
             <div className="aspect-square w-full overflow-hidden rounded-lg border border-white/15 bg-black/40">
@@ -1827,7 +1874,7 @@ function App() {
             <div className="aspect-square w-full overflow-hidden rounded-lg border border-white/15 bg-black/40">
               <MapView e={e} role="villageois" full onMapClick={onMapClick} pendingBuild={null} />
             </div>
-            <div className="mt-1 text-[11px] text-white/50">Les pictogrammes du maire (📍⚠️⛏️), les campements gobelins et le programme de construction y sont visibles. Touchez la carte pour envoyer le villageois à cet endroit (zones connues seulement).</div>
+            <div className="mt-1 text-[11px] text-white/50">Les pictogrammes du maire (📍⚠️⛏️), les campements gobelins et le programme de construction y sont visibles. Touchez la carte pour envoyer le villageois à cet endroit (zones connues seulement), ou le chantier en pointillés pour voir son avancement.</div>
           </Modal>
         )}
 
