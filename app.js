@@ -109,6 +109,7 @@ const VICTORY_BONUS_VILLAGER = 10;
 const PICTO_TTL = 1440;
 const CHAT_COOLDOWN = 60;
 const REVEAL_RADIUS = 13;
+const LOCAL_SIGHT = 15; // on ne voit les gisements et autels qu'autour de son personnage (aucune icône sur la carte)
 
 type DirId = "champ" | "l1" | "l2";
 
@@ -578,6 +579,8 @@ function Card({ title, children, tone = "white" }: { title: string; children: Re
 
 function MapView({ e, role, onMapClick }: { e: Engine; role: "maire" | "villageois"; onMapClick: (x: number, y: number) => void }) {
   const isMayor = role === "maire";
+  const viewer = isMayor ? e.mayor : e.villager;
+  const near = (x: number, y: number) => dist(viewer.x, viewer.y, x, y) < LOCAL_SIGHT;
   const tiles = [];
   for (let i = 0; i < 16; i++) {
     for (let j = 0; j < 16; j++) {
@@ -629,9 +632,9 @@ function MapView({ e, role, onMapClick }: { e: Engine; role: "maire" | "villageo
         <text x={FORGE.x} y={FORGE.y + 7.6} textAnchor="middle" fontSize={3} fill="#d8c8b0">Forge</text>
       </g>
 
-      {/* Gisements : essaims de petits éléments */}
+      {/* Gisements : visibles seulement autour du personnage (jamais d'icône sur la carte) */}
       {e.nodes.map((n) => {
-        const vis = seen(n.x, n.y);
+        const vis = near(n.x, n.y);
         const dead = n.stock <= 0.5;
         return (
           <g key={n.id} opacity={vis ? (dead ? 0.25 : 1) : 0}>
@@ -641,7 +644,7 @@ function MapView({ e, role, onMapClick }: { e: Engine; role: "maire" | "villageo
       })}
 
       {ALTARS.map((a) => (
-        <g key={a.id} opacity={seen(a.x, a.y) ? 1 : 0}>
+        <g key={a.id} opacity={near(a.x, a.y) ? 1 : 0}>
           <text x={a.x} y={a.y + 3} textAnchor="middle" fontSize={7}>⛩️</text>
           <text x={a.x} y={a.y + 10} textAnchor="middle" fontSize={3.2} fill="#e0c8d8">Autel</text>
         </g>
@@ -671,7 +674,6 @@ function MapView({ e, role, onMapClick }: { e: Engine; role: "maire" | "villageo
         </g>
       ))}
 
-      {isMayor && <rect x={158} y={44} width={4} height={24} fill="#d0505022" stroke="#d0505066" strokeWidth={0.4} />}
     </svg>
   );
 }
@@ -828,7 +830,7 @@ function MayorStatusCard({ e, act }: { e: Engine; act: (a: string, payload?: any
       <Bar label="Vie du maire (sa mort = fin de partie)" value={m.hp} max={250} color="#f0c040" />
       <div className="mt-2 text-xs text-white/80">{m.status}</div>
       <div className="mt-1 text-xs font-semibold text-fuchsia-300">Salaire accumulé (bloqué) : {m.premiumLocked.toFixed(2)} 💎</div>
-      <div className="mt-1 text-[11px] text-white/50">Le maire ne peut que se promener. Touchez la carte pour le déplacer. Trois autels existent : ouest, sud-est, sud.</div>
+      <div className="mt-1 text-[11px] text-white/50">Le maire ne peut que se promener. Les gisements et les autels ne s'affichent qu'autour de lui : à lui de marquer ses découvertes avec des pictogrammes.</div>
       {atAltar && (
         <div className="mt-2">
           <button className="w-full rounded-lg bg-fuchsia-900/60 px-3 py-2.5 text-xs text-white active:bg-fuchsia-800 disabled:opacity-40"
@@ -1298,10 +1300,11 @@ function App() {
               <h2 className="text-xl font-bold">Maquette mobile : 1 maire + 1 villageois</h2>
               <ul className="mt-3 space-y-2 text-sm text-white/75">
                 <li>🗺️ <b>Un vrai terrain</b> : des forêts faites de dizaines d'arbres, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer. Tout s'épuise arbre par arbre (seul le blé repousse).</li>
+                <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous.</li>
                 <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel, coffre de clan (anonyme) ou chantier (anonyme).</li>
                 <li>🌱 <b>Le champ</b> n'existe pas au début : c'est une directive du maire, plantée près de la mairie (les semences sont dans le coffre de clan).</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
-                <li>⛩️ <b>Trois autels</b> aux directions opposées : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
+                <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
                 <li>🟡 <b>Maire</b> : toute la carte, une directive, le coffre de clan, des pictogrammes visibles de tous, le chat public. Il peut aussi marcher jusqu'à un autel...</li>
                 <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. La horde descend de la montagne le jour 2 à 20h00. Si le maire meurt, tout le monde perd.</li>
               </ul>
