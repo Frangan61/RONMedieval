@@ -87,7 +87,8 @@ const ALTARS = [
 ];
 
 const TOWN = { x: 240, y: 240 };
-const FORGE = { x: 270, y: 273 };
+// La forge n'est plus fixe : c'est un bâtiment que le maire construit, puis
+// dans lequel il débloque les recettes une par une (voir UNLOCK_COST).
 // Campements gobelins : apparaissent sur la carte à l'annonce (jour 2, 14h),
 // dans la montagne au nord-est. Chacun spawn sa propre troupe à 20h00.
 const GOB_CAMPS = [
@@ -99,7 +100,7 @@ const GOB_CAMPS = [
 // Zone du village : cercle de 14 cases de diamètre (rayon 70) autour de la mairie.
 // Les bâtiments "villageois" doivent y être placés ; d'autres peuvent sortir de l'enceinte.
 const VILLAGE_R = 70;
-const INSIDE_VILLAGE: Set<string> = new Set(["maison", "champ", "taverne1", "taverne2"]);
+const INSIDE_VILLAGE: Set<string> = new Set(["maison", "champ", "taverne1", "taverne2", "forge"]);
 
 // Muraille : cercle autour du village, 4 portes (nord, est, sud, ouest).
 const GATE_HALF_DEG = 5; // demi-largeur d'une porte, en degrés d'arc
@@ -138,7 +139,7 @@ const CHAT_COOLDOWN = 60;
 const REVEAL_RADIUS = 13;
 const LOCAL_SIGHT = 20; // on ne voit les gisements et autels qu'autour de son personnage (aucune icône sur la carte)
 
-type BuildingId = "champ" | "atelier1" | "atelier2" | "maison" | "taverne1" | "taverne2" | "muraille";
+type BuildingId = "champ" | "atelier1" | "atelier2" | "maison" | "taverne1" | "taverne2" | "forge" | "muraille";
 
 const BUILDINGS: Record<BuildingId, { label: string; icon: string; need: Record<string, number>; buildMin: number; gain: string }> = {
   champ: { label: "Champ de blé", icon: "🌾", need: { bois: 60, ble: 20 }, buildMin: 240, gain: "Nourriture renouvelable (20 blé = semences)" },
@@ -148,6 +149,14 @@ const BUILDINGS: Record<BuildingId, { label: string; icon: string; need: Record<
   taverne1: { label: "Taverne (niv. 1)", icon: "🍺", need: { bois: 80, pierre: 30 }, buildMin: 180, gain: "Repos à la taverne : ~2× plus d'énergie qu'à la mairie" },
   taverne2: { label: "Taverne (niv. 2)", icon: "🍺", need: { bois: 160, pierre: 80 }, buildMin: 240, gain: "Repos à la taverne : ~4× plus d'énergie qu'à la mairie" },
   muraille: { label: "Muraille du village", icon: "🧱", need: { pierre: 300, bois: 60 }, buildMin: 480, gain: "Fait le tour du village avec 4 portes (N, E, S, O) : la horde ralentit pour les contourner" },
+  forge: { label: "Forge", icon: "🔨", need: { bois: 60, pierre: 80 }, buildMin: 180, gain: "Permet de forger : le maire y débloque ensuite les recettes, une par une" },
+};
+
+// Déblocage des recettes : le maire paie avec le coffre de clan, une fois la forge construite.
+const UNLOCK_COST: Record<CraftRecipe, Partial<Record<ResKey, number>>> = {
+  gourdin: { bois: 15 },
+  lingotFer: { pierre: 30 },
+  epeeFer: { pierre: 50, fer: 5 },
 };
 
 type CraftRecipe = "gourdin" | "lingotFer" | "epeeFer";
@@ -200,6 +209,7 @@ type Engine = {
   builds: { bld: BuildingId; x: number; y: number }[];
   plan: BuildingId[];
   order: null | { text: string; at: number };
+  unlocked: CraftRecipe[];
   pictos: Picto[];
   chat: ChatMsg[];
   lastVillagerMsg: number;
@@ -245,10 +255,11 @@ function newEngine(): Engine {
     builds: [],
     plan: [],
     order: null,
+    unlocked: [],
     pictos: [],
     chat: [{
       id: 1, from: "systeme", at: 8 * 60,
-      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne) ou un peu plus loin (atelier), et peut bâtir une muraille à 4 portes. La horde attaquera le jour 2 à 20h00.",
+      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir une muraille à 4 portes, et débloque les recettes de forge une par une. La horde attaquera le jour 2 à 20h00.",
     }],
     lastVillagerMsg: -9999,
     goblins: [],
@@ -673,6 +684,9 @@ function stepMayor(e: Engine, dtMin: number) {
     } else if (b.bld === "muraille") {
       e.builds.push(b);
       pushLog(e, "🧱 La muraille fait le tour du village : 4 portes, la horde ralentit !");
+    } else if (b.bld === "forge") {
+      e.builds.push(b);
+      pushLog(e, "🔨 La forge est construite ! Le maire peut maintenant débloquer les recettes (📜 Ordres).");
     } else {
       e.builds.push(b);
       pushLog(e, `🏠 Une nouvelle maison est achevée ! ${def.gain}.`);
@@ -727,15 +741,19 @@ function contextAction(e: Engine): CtxAction {
       best = { kind: "gather", nodeId: n.id, label: `Récolter : ${RES[n.kind].label} (${Math.floor(n.stock)})` };
     }
   }
-  // Forge
-  if (dist(v.x, v.y, FORGE.x, FORGE.y) < 5 && dist(v.x, v.y, FORGE.x, FORGE.y) < bestD) {
-    const canCraft: CraftRecipe[] = [];
-    if (v.weapon === 0 && v.inv.bois >= 3) canCraft.push("gourdin");
-    else if (v.weapon === 1 && v.inv.lingotFer >= 4) canCraft.push("epeeFer");
-    if (v.inv.fer >= 3) canCraft.push("lingotFer");
-    if (canCraft.length > 0) {
-      bestD = dist(v.x, v.y, FORGE.x, FORGE.y);
-      best = { kind: "craft", recipe: canCraft[0], label: `Fabriquer : ${CRAFTS[canCraft[0]].label}` };
+  // Forge (construite par le maire) : fabriquer les recettes débloquées
+  const forge = e.builds.find((b) => b.bld === "forge");
+  if (forge) {
+    const fd = dist(v.x, v.y, forge.x, forge.y);
+    if (fd < 5 && fd < bestD) {
+      const canCraft: CraftRecipe[] = [];
+      if (e.unlocked.includes("gourdin") && v.weapon === 0 && v.inv.bois >= 3) canCraft.push("gourdin");
+      else if (e.unlocked.includes("epeeFer") && v.weapon === 1 && v.inv.lingotFer >= 4) canCraft.push("epeeFer");
+      if (e.unlocked.includes("lingotFer") && v.inv.fer >= 3) canCraft.push("lingotFer");
+      if (canCraft.length > 0) {
+        bestD = fd;
+        best = { kind: "craft", recipe: canCraft[0], label: `Fabriquer : ${CRAFTS[canCraft[0]].label}` };
+      }
     }
   }
   // Mairie : menu de dépôt (perso / clan), ou repos si vide
@@ -871,11 +889,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         <text x={TOWN.x} y={TOWN.y + 12} textAnchor="middle" fontSize={3.6} fill="#e8d9a0">Mairie</text>
       </g>
 
-      <g opacity={seen(FORGE.x, FORGE.y) ? 1 : 0}>
-        <rect x={FORGE.x - 4} y={FORGE.y - 4} width={8} height={8} rx={1} fill="#5c5148" stroke="#a3836a" strokeWidth={0.5} />
-        <text x={FORGE.x} y={FORGE.y + 2} textAnchor="middle" fontSize={4.8}>🔨</text>
-        <text x={FORGE.x} y={FORGE.y + 7.6} textAnchor="middle" fontSize={3} fill="#d8c8b0">Forge</text>
-      </g>
+      {/* La forge n'est plus fixe : elle apparaît quand le maire la construit (liste des bâtiments plus bas) */}
 
       {/* Zone du village : cercle de 14 cases de diamètre autour de la mairie */}
       <g opacity={full || e.revealed.has(tileKey(TOWN.x, TOWN.y)) ? 1 : 0}>
@@ -1077,12 +1091,16 @@ function VillagerInvCard({ e }: { e: Engine }) {
 
 function ForgeCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
   const v = e.villager;
-  if (dist(v.x, v.y, FORGE.x, FORGE.y) >= 5) return null;
+  const forge = e.builds.find((b) => b.bld === "forge");
+  if (!forge || dist(v.x, v.y, forge.x, forge.y) >= 5) return null;
+  const open = (Object.keys(CRAFTS) as CraftRecipe[]).filter((r) => e.unlocked.includes(r));
+  const locked = (Object.keys(CRAFTS) as CraftRecipe[]).filter((r) => !e.unlocked.includes(r));
   return (
     <div className="border-t border-white/10 bg-stone-900/80 px-3 py-2">
       <div className="mb-1 text-[11px] font-semibold text-amber-200">🔨 Forge</div>
+      {open.length === 0 && <div className="mb-1 text-[11px] text-white/50">Aucune recette débloquée : le maire doit les débloquer (📜 Ordres, coffre de clan).</div>}
       <div className="flex flex-wrap gap-2">
-        {(Object.keys(CRAFTS) as CraftRecipe[]).map((r) => {
+        {open.map((r) => {
           const c = CRAFTS[r];
           const can = (Object.keys(c.cost) as ResKey[]).every((k) => v.inv[k] >= (c.cost[k] ?? 0)) && !(r === "gourdin" && v.weapon >= 1) && !(r === "epeeFer" && v.weapon === 2);
           return (
@@ -1092,6 +1110,7 @@ function ForgeCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => v
           );
         })}
       </div>
+      {locked.length > 0 && <div className="mt-1 text-[10px] text-white/40">Recettes verrouillées : {locked.map((r) => CRAFTS[r].label).join(", ")}.</div>}
     </div>
   );
 }
@@ -1221,6 +1240,37 @@ function PlanCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => vo
               + {BUILDINGS[id].icon} {BUILDINGS[id].label}
             </button>
           ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function ForgeUnlockCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
+  const forge = e.builds.some((b) => b.bld === "forge");
+  return (
+    <Card title="Forge : déblocage des recettes">
+      {!forge && <div className="text-xs text-white/50">Construisez d'abord la Forge (boutons plus bas) pour pouvoir débloquer les recettes.</div>}
+      {forge && (
+        <div>
+          <div className="mb-2 text-[11px] text-white/50">Chaque déblocage est payé avec le coffre de clan. La recette devient forgeable par le villageois.</div>
+          {(Object.keys(CRAFTS) as CraftRecipe[]).map((r) => {
+            const c = CRAFTS[r];
+            const cost = UNLOCK_COST[r];
+            const done = e.unlocked.includes(r);
+            const can = (Object.keys(cost) as ResKey[]).every((k) => e.clan[k] >= (cost[k] ?? 0));
+            return (
+              <div key={r} className="mb-1 flex items-center justify-between rounded-lg bg-white/5 px-2 py-1.5 text-xs">
+                <span>
+                  {c.label}
+                  {!done && <span className="ml-1 text-white/50">({Object.entries(cost).map(([k, n]) => `${n} ${RES[k as ResKey].label.toLowerCase()}`).join(" + ")})</span>}
+                </span>
+                {done
+                  ? <span className="text-emerald-400">✓ débloquée</span>
+                  : <button className="rounded bg-emerald-800/70 px-2.5 py-1.5 text-[10px] text-white active:bg-emerald-700 disabled:opacity-40" disabled={!can} onClick={() => act("unlockRecipe", r)}>Débloquer</button>}
+              </div>
+            );
+          })}
         </div>
       )}
     </Card>
@@ -1482,6 +1532,20 @@ function App() {
         pushChat(eng, "systeme", `📜 Programme du maire : ${eng.plan.map((b, i) => `${i + 1}. ${BUILDINGS[b].label}`).join(" · ") || "vide"}.`);
         break;
       }
+      case "unlockRecipe": {
+        const r = payload as CraftRecipe;
+        if (!eng.builds.some((b) => b.bld === "forge") || eng.unlocked.includes(r)) break;
+        const cost = UNLOCK_COST[r];
+        const missing = (Object.keys(cost) as ResKey[]).filter((k) => eng.clan[k] < (cost[k] ?? 0));
+        if (missing.length > 0) {
+          m.status = `Il manque au coffre de clan pour débloquer ${CRAFTS[r].label} : ${missing.map((k) => `${(cost[k] ?? 0) - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
+          break;
+        }
+        (Object.keys(cost) as ResKey[]).forEach((k) => { eng.clan[k] -= cost[k] ?? 0; });
+        eng.unlocked.push(r);
+        pushChat(eng, "systeme", `🔨 Recette débloquée à la forge : ${CRAFTS[r].label}. Le villageois peut la forger.`);
+        break;
+      }
       case "setOrder": {
         eng.order = { text: payload as string, at: eng.clock };
         pushChat(eng, "maire", `📜 Ordre : ${payload}`);
@@ -1732,6 +1796,7 @@ function App() {
             <div className="flex flex-col gap-3">
               <PlanCard e={e} act={act} />
               <OrderCard e={e} act={act} />
+              <ForgeUnlockCard e={e} act={act} />
               <BuildCard e={e} act={act} pendingBuild={pendingBuild} cancelBuild={() => setPendingBuild(null)} />
             </div>
           </Modal>
@@ -1777,6 +1842,7 @@ function App() {
                 <li>🧱 <b>Muraille</b> : le maire peut construire une muraille qui fait le tour du village (cercle de 14 cases de diamètre) avec 4 portes au nord, est, sud et ouest. La horde ralentit pour trouver les portes.</li>
                 <li>😴 <b>Épuisement</b> : à énergie 0, toutes les actions continuent mais 3× plus lentement. Repos à la mairie ou à la taverne pour récupérer.</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
+                <li>🔨 <b>Forge à construire</b> : il n'y a pas de forge au départ. Le maire construit la Forge, puis débloque les recettes une par une (gourdin, lingot de fer, épée) avec le coffre de clan. Le villageois ne peut forger que les recettes débloquées, sur place à la forge.</li>
                 <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
                 <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous et ses constructions. Dans 📜 Ordres, il fixe son <b>programme de construction</b> (le projet n°1 s'affiche au village avec les ressources à réunir) et donne des <b>ordres</b> (avec la raison), visibles en bandeau. Il reste à la mairie ; le coffre de clan finance.</li>
                 <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. Le jour 2 à 14h00, des <b>campements gobelins</b> apparaissent sur la carte (montagne au nord-est) : on voit d'où la horde va arriver. À 20h00, les gobelins quittent leurs camps et avancent sur la carte vers le village. Si le maire meurt, tout le monde perd.</li>
