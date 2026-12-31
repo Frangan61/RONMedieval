@@ -117,8 +117,8 @@ const WALL_ARCS = [
 ];
 
 // Terrain : montagne (nord-est) et rivière (traverse le sud)
-const MOUNTAIN_PATH = "M 315 0 L 423 0 L 483 39 L 489 162 L 438 231 L 366 192 L 315 87 Z";
-const RIVER_PATH = "M -12 270 C 72 288, 120 327, 192 336 C 264 345, 297 297, 366 318 C 423 336, 450 375, 492 384";
+// Formes du terrain (servent à classifier les cases : voir TERRAIN plus bas).
+// Montagne : polygone nord-est. Rivière : 3 courbes de Bézier traversant le sud.
 
 const CARRY_CAP = 10;   // ce que le personnage porte sur lui
 const CHEST_CAP = 120;  // coffre personnel, à la mairie
@@ -517,6 +517,52 @@ const GRID = 48;
 const tileKeyI = (i: number, j: number) => `${i},${j}`;
 const inGrid = (i: number, j: number) => i >= 0 && i < GRID && j >= 0 && j < GRID;
 
+// Terrain par case : la montagne et la rivière restent visibles sur la carte
+// (cases d'une couleur différente, atténuées dans le brouillard) même non découvertes.
+const MOUNTAIN_VERTS: [number, number][] = [[315, 0], [423, 0], [483, 39], [489, 162], [438, 231], [366, 192], [315, 87]];
+function pointInMountain(x: number, y: number): boolean {
+  let inside = false;
+  for (let i = 0, j = MOUNTAIN_VERTS.length - 1; i < MOUNTAIN_VERTS.length; j = i++) {
+    const xi = MOUNTAIN_VERTS[i][0], yi = MOUNTAIN_VERTS[i][1];
+    const xj = MOUNTAIN_VERTS[j][0], yj = MOUNTAIN_VERTS[j][1];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function cubicPt(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const u = 1 - t;
+  return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3;
+}
+const RIVER_SAMPLES: { x: number; y: number }[] = (() => {
+  const segs: [number, number][][] = [
+    [[-12, 270], [72, 288], [120, 327], [192, 336]],
+    [[192, 336], [264, 345], [297, 297], [366, 318]],
+    [[366, 318], [423, 336], [450, 375], [492, 384]],
+  ];
+  const pts: { x: number; y: number }[] = [];
+  for (const s of segs) for (let k = 0; k <= 16; k++) {
+    const t = k / 16;
+    pts.push({ x: cubicPt(s[0][0], s[1][0], s[2][0], s[3][0], t), y: cubicPt(s[0][1], s[1][1], s[2][1], s[3][1], t) });
+  }
+  return pts;
+})();
+type Terrain = "" | "montagne" | "riviere";
+const TERRAIN: Terrain[] = (() => {
+  const g: Terrain[] = [];
+  for (let j = 0; j < GRID; j++) for (let i = 0; i < GRID; i++) {
+    const cx = i * 10 + 5, cy = j * 10 + 5;
+    g.push(pointInMountain(cx, cy) ? "montagne" : RIVER_SAMPLES.some((p) => Math.hypot(p.x - cx, p.y - cy) < 5) ? "riviere" : "");
+  }
+  return g;
+})();
+const terrainAt = (i: number, j: number): Terrain => TERRAIN[j * GRID + i] || "";
+// Couleurs de terrain : exploré / brouillard.
+const TERRAIN_FILL: Record<Terrain, [string, string]> = {
+  "": ["#3b4a3a", "#12160f"],
+  montagne: ["#6b6f76", "#2e3238"],
+  riviere: ["#2f5a8f", "#16222f"],
+};
+
 function findPath(revealed: Set<string>, sx: number, sy: number, tx: number, ty: number): { x: number; y: number }[] | null {
   const si = Math.floor(sx / 10), sj = Math.floor(sy / 10);
   const gi = Math.floor(tx / 10), gj = Math.floor(ty / 10);
@@ -775,10 +821,12 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
   const vb = full ? `0 0 ${MAP} ${MAP}` : `${camX - VIEW_W / 2} ${camY - VIEW_W / 2} ${VIEW_W} ${VIEW_W}`;
   const tiles = [];
   if (full) {
-    // Vue d'ensemble : fond sombre, seules les cases découvertes sont dessinées (perf).
+    // Vue d'ensemble : toutes les cases, le terrain (montagne/rivière) visible même dans le brouillard.
     for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) {
-      if (!e.revealed.has(`${i},${j}`)) continue;
-      tiles.push(<rect key={`t${i}-${j}`} x={i * 10} y={j * 10} width={10} height={10} fill="#3b4a3a" />);
+      const revealed = e.revealed.has(`${i},${j}`);
+      const ter = terrainAt(i, j);
+      if (!revealed && ter === "") continue; // plaine inexplorée : fond sombre
+      tiles.push(<rect key={`t${i}-${j}`} x={i * 10} y={j * 10} width={10} height={10} fill={TERRAIN_FILL[ter][revealed ? 0 : 1]} />);
     }
   } else {
     const i0 = Math.max(0, Math.floor((camX - VIEW_W / 2) / 10) - 1);
@@ -787,9 +835,10 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
     const j1 = Math.min(47, Math.ceil((camY + VIEW_W / 2) / 10) + 1);
     for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
       const revealed = e.revealed.has(`${i},${j}`);
+      const ter = terrainAt(i, j);
       tiles.push(
         <rect key={`t${i}-${j}`} x={i * 10} y={j * 10} width={10} height={10}
-          fill={revealed ? "#3b4a3a" : "#12160f"}
+          fill={TERRAIN_FILL[ter][revealed ? 0 : 1]}
           stroke={revealed ? "#46584a" : "#1a2019"} strokeWidth={0.2} />,
       );
     }
@@ -812,13 +861,9 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
     >
       {tiles}
 
-      {/* Terrain : montagne et rivière (visibles seulement si découvertes) */}
+      {/* Étiquette Montagne (le terrain est déjà dessiné en cases colorées) */}
       <g opacity={full || e.revealed.has(tileKey(408, 96)) ? 1 : 0}>
-        <path d={MOUNTAIN_PATH} fill="#6b6f76" stroke="#8b9098" strokeWidth={0.8} />
         <text x={402} y={102} textAnchor="middle" fontSize={7} fill="#d8dce2">Montagne</text>
-      </g>
-      <g opacity={full || e.revealed.has(tileKey(144, 324)) ? 1 : 0}>
-        <path d={RIVER_PATH} fill="none" stroke="#4a7ec2" strokeWidth={4} strokeLinecap="round" />
       </g>
 
       <g opacity={seen(TOWN.x, TOWN.y) ? 1 : 0}>
