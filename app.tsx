@@ -192,6 +192,7 @@ type Engine = {
   taverneLevel: number;
   directive: null | { bld: BuildingId; x: number; y: number; endsAt: number };
   builds: { bld: BuildingId; x: number; y: number }[];
+  plan: BuildingId[];
   order: null | { text: string; at: number };
   pictos: Picto[];
   chat: ChatMsg[];
@@ -236,6 +237,7 @@ function newEngine(): Engine {
     taverneLevel: 0,
     directive: null,
     builds: [],
+    plan: [],
     order: null,
     pictos: [],
     chat: [{
@@ -1120,6 +1122,49 @@ function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: 
   );
 }
 
+function buildableIds(e: Engine): BuildingId[] {
+  return (Object.keys(BUILDINGS) as BuildingId[]).filter((id) =>
+    id === "atelier1" ? e.atelierLevel === 0
+      : id === "atelier2" ? e.atelierLevel === 1
+        : id === "taverne1" ? e.taverneLevel === 0
+          : id === "taverne2" ? e.taverneLevel === 1
+            : id === "muraille" ? !e.builds.some((b) => b.bld === "muraille")
+              : true
+  );
+}
+
+function PlanCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
+  const addable = buildableIds(e).filter((id) => !e.plan.includes(id));
+  return (
+    <Card title="Programme de construction (priorités du maire)">
+      <div className="mb-2 text-[11px] text-white/50">Le projet n°1 s'affiche en bandeau pour le villageois : il sait ainsi quoi récolter, sans consigne détaillée.</div>
+      {e.plan.length === 0 && <div className="text-xs text-white/40">Programme vide : ajoutez des projets ci-dessous.</div>}
+      {e.plan.map((id, idx) => {
+        const def = BUILDINGS[id];
+        return (
+          <div key={`${id}-${idx}`} className="mb-1 flex items-center justify-between rounded-lg bg-white/5 px-2 py-1.5 text-xs">
+            <span className="font-semibold">{idx + 1}. {def.icon} {def.label}</span>
+            <span className="flex gap-1">
+              <button className="rounded bg-white/10 px-2 py-1 text-[10px] active:bg-white/20 disabled:opacity-30" disabled={idx === 0} onClick={() => act("planMove", { idx, dir: -1 })}>↑</button>
+              <button className="rounded bg-white/10 px-2 py-1 text-[10px] active:bg-white/20 disabled:opacity-30" disabled={idx === e.plan.length - 1} onClick={() => act("planMove", { idx, dir: 1 })}>↓</button>
+              <button className="rounded bg-red-900/60 px-2 py-1 text-[10px] active:bg-red-800" onClick={() => act("planRemove", idx)}>✕</button>
+            </span>
+          </div>
+        );
+      })}
+      {addable.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {addable.map((id) => (
+            <button key={id} className="rounded-lg bg-white/10 px-2.5 py-2 text-[11px] active:bg-white/20" onClick={() => act("planAdd", id)}>
+              + {BUILDINGS[id].icon} {BUILDINGS[id].label}
+            </button>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function OrderCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
   const [why, setWhy] = useState("");
   const send = (order: string) => act("setOrder", why.trim() ? `${order} — ${why.trim()}` : order);
@@ -1358,6 +1403,23 @@ function App() {
         break;
       }
       case "mayorMsg": pushChat(eng, "maire", payload); break;
+      case "planAdd": {
+        const id = payload as BuildingId;
+        if (eng.plan.length < 6 && !eng.plan.includes(id)) eng.plan.push(id);
+        pushChat(eng, "systeme", `📜 Programme du maire : ${eng.plan.map((b, i) => `${i + 1}. ${BUILDINGS[b].label}`).join(" · ") || "vide"}.`);
+        break;
+      }
+      case "planMove": {
+        const { idx, dir } = payload as { idx: number; dir: -1 | 1 };
+        const j = idx + dir;
+        if (j >= 0 && j < eng.plan.length) { const t = eng.plan[idx]; eng.plan[idx] = eng.plan[j]; eng.plan[j] = t; }
+        break;
+      }
+      case "planRemove": {
+        eng.plan.splice(payload as number, 1);
+        pushChat(eng, "systeme", `📜 Programme du maire : ${eng.plan.map((b, i) => `${i + 1}. ${BUILDINGS[b].label}`).join(" · ") || "vide"}.`);
+        break;
+      }
       case "setOrder": {
         eng.order = { text: payload as string, at: eng.clock };
         pushChat(eng, "maire", `📜 Ordre : ${payload}`);
@@ -1477,21 +1539,34 @@ function App() {
         {/* Carte */}
         <div className="relative min-h-0 flex-1">
           <MapView e={e} role={role} onMapClick={onMapClick} pendingBuild={role === "maire" ? pendingBuild : null} />
-          {e.order && (
-            <div className="absolute left-2 right-2 top-2 rounded-lg border border-amber-500/60 bg-amber-950/90 p-2 text-[11px] font-semibold text-amber-200">
-              📜 Ordre du maire : {e.order.text}
-            </div>
-          )}
-          {e.waveState === "warned" && (
-            <div className={`absolute left-2 right-2 rounded-lg border border-red-500/60 bg-red-950/90 p-2 text-[11px] font-semibold text-red-200 ${e.order ? "top-14" : "top-2"}`}>
-              ⚠️ Attaque de gobelins à 20h00 ! Préparez-vous.
-            </div>
-          )}
-          {e.waveState === "active" && (
-            <div className={`absolute left-2 right-2 rounded-lg border border-red-500/60 bg-red-950/90 p-2 text-[11px] font-semibold text-red-100 ${e.order ? "top-14" : "top-2"}`}>
-              🧟 La horde descend de la montagne ! Touchez les gobelins pour les intercepter.
-            </div>
-          )}
+          <div className="pointer-events-none absolute left-2 right-2 top-2 flex flex-col gap-1">
+            {e.plan.length > 0 && (() => {
+              const id = e.plan[0];
+              const def = BUILDINGS[id];
+              const need = (Object.keys(def.need) as ResKey[]).map((k) => `${Math.min(def.need[k], Math.floor(e.clan[k]))}/${def.need[k]} ${RES[k].label.toLowerCase()}`).join(" · ");
+              const next = e.plan.length > 1 ? ` (puis : ${BUILDINGS[e.plan[1]].label})` : "";
+              return (
+                <div className="rounded-lg border border-sky-500/60 bg-sky-950/90 p-2 text-[11px] font-semibold text-sky-200">
+                  🎯 Projet du maire : {def.label} — coffre de clan : {need}{next}
+                </div>
+              );
+            })()}
+            {e.order && (
+              <div className="rounded-lg border border-amber-500/60 bg-amber-950/90 p-2 text-[11px] font-semibold text-amber-200">
+                📜 Ordre du maire : {e.order.text}
+              </div>
+            )}
+            {e.waveState === "warned" && (
+              <div className="rounded-lg border border-red-500/60 bg-red-950/90 p-2 text-[11px] font-semibold text-red-200">
+                ⚠️ Attaque de gobelins à 20h00 ! Préparez-vous.
+              </div>
+            )}
+            {e.waveState === "active" && (
+              <div className="rounded-lg border border-red-500/60 bg-red-950/90 p-2 text-[11px] font-semibold text-red-100">
+                🧟 La horde descend de la montagne ! Touchez les gobelins pour les intercepter.
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Dock d'action (villageois) / consigne (maire) */}
@@ -1592,6 +1667,7 @@ function App() {
         {modal === "ordres" && (
           <Modal title="📜 Ordres du maire" onClose={() => setModal(null)}>
             <div className="flex flex-col gap-3">
+              <PlanCard e={e} act={act} />
               <OrderCard e={e} act={act} />
               <BuildCard e={e} act={act} pendingBuild={pendingBuild} cancelBuild={() => setPendingBuild(null)} />
             </div>
@@ -1631,7 +1707,7 @@ function App() {
                 <li>😴 <b>Épuisement</b> : à énergie 0, toutes les actions continuent mais 3× plus lentement. Repos à la mairie ou à la taverne pour récupérer.</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
                 <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
-                <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous et ses constructions. Dans 📜 Ordres, il donne aussi des <b>ordres au village</b> (avec la raison), que le villageois voit en bandeau. Il reste à la mairie ; le coffre de clan finance.</li>
+                <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous et ses constructions. Dans 📜 Ordres, il fixe son <b>programme de construction</b> (le projet n°1 s'affiche au village avec les ressources à réunir) et donne des <b>ordres</b> (avec la raison), visibles en bandeau. Il reste à la mairie ; le coffre de clan finance.</li>
                 <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. La horde descend de la montagne le jour 2 à 20h00. Si le maire meurt, tout le monde perd.</li>
               </ul>
               <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
