@@ -1,3 +1,4 @@
+
 const { useState, useEffect, useRef } = React;
 
 // ============================================================
@@ -1424,3 +1425,63 @@ function App() {
               <ChatCard e={e} act={act} role={role} />
               <LogCard e={e} />
             </div>
+          </Modal>
+        )}
+        {modal === "maire" && (
+          <Modal title="👑 Le maire" onClose={() => setModal(null)}>
+            <MayorStatusCard e={e} act={act} />
+          </Modal>
+        )}
+        {modal === "ordres" && (
+          <Modal title="📜 Directive en cours" onClose={() => setModal(null)}>
+            <DirectiveCard e={e} act={act} />
+          </Modal>
+        )}
+        {modal === "coffre" && (
+          <Modal title="🏦 Coffre de clan" onClose={() => setModal(null)}>
+            <ClanCard e={e} act={act} />
+          </Modal>
+        )}
+        {modal === "marque" && (
+          <Modal title="📍 Pictogrammes" onClose={() => setModal(null)}>
+            <PictoCard e={e} picto={pendingPicto} setPicto={setPendingPicto} />
+          </Modal>
+        )}
+
+        {/* Écran d'accueil */}
+        {!started && (
+          <div className="absolute inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/90 p-4">
+            <div className="w-full max-w-md rounded-xl border border-white/15 bg-stone-900 p-5 shadow-2xl">
+              <h2 className="text-xl font-bold">Maquette mobile : 1 maire + 1 villageois</h2>
+              <ul className="mt-3 space-y-2 text-sm text-white/75">
+                <li>🗺️ <b>Un vrai terrain</b> : des forêts faites de dizaines d'arbres, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer. Tout s'épuise arbre par arbre (seul le blé repousse).</li>
+                <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous.</li>
+                <li>🧭 <b>Exploration case par case</b> : on ne se déplace qu'à travers les zones découvertes, plus une seule case de frontière par clic. Traverser l'inconnu est impossible ; chaque nouvelle case coûte un vrai voyage.</li>
+                <li>📱 <b>Interface</b> : des boutons en bas ouvrent des fenêtres (sac, mairie, ordres, coffre, chat) — tout tient sur l'écran, sans défilement.</li>
+                <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel, coffre de clan (anonyme) ou chantier (anonyme).</li>
+                <li>🌱 <b>Le champ</b> n'existe pas au début : c'est une directive du maire, plantée près de la mairie (les semences sont dans le coffre de clan).</li>
+                <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
+                <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
+                <li>🟡 <b>Maire</b> : toute la carte, une directive, le coffre de clan, des pictogrammes visibles de tous, le chat public. Il peut aussi marcher jusqu'à un autel...</li>
+                <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. La horde descend de la montagne le jour 2 à 20h00. Si le maire meurt, tout le monde perd.</li>
+              </ul>
+              <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
+                Commencer
+              </button>
+            </div>
+          </div>
+        )}
+
+        {e.endState && <EndScreen e={e} onReset={() => { engineRef.current = newEngine(); setStarted(false); }} />}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// Lancement (signalé à l'écran de chargement)
+// ============================================================
+
+if (window.__ronmStage) window.__ronmStage(95, "Lancement du village…");
+ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
+if (window.__ronmReady) window.__ronmReady();

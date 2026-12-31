@@ -16,7 +16,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
-  <script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
+  <script crossorigin src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
   <style>
     html, body { margin: 0; padding: 0; background: #000; overscroll-behavior: none; }
     #boot { color: #c9d1c5; font-family: system-ui, sans-serif; text-align: center; padding: 38vh 16px 0; white-space: pre-wrap; }
@@ -46,7 +46,11 @@
       window.addEventListener("error", function (ev) {
         var t = document.getElementById("bootTitle");
         var bar = document.getElementById("bootFill");
-        if (t) t.textContent = "⚠️ Erreur : " + (ev.message || "inconnue")
+        var msg = ev.message || "inconnue";
+        if (msg === "Script error." || msg === "Script error") {
+          msg = "Script error (détail masqué par le CDN — réessayez ou rechargez)";
+        }
+        if (t) t.textContent = "⚠️ Erreur : " + msg
           + (ev.filename ? "\n" + ev.filename.split("/").pop() + " ligne " + ev.lineno : "");
         if (bar) bar.style.background = "#e05a5a";
       });
@@ -69,7 +73,7 @@
   <div id="root">
     <div id="boot">
       <div class="frame">
-        <div id="bootTitle">Chargement du village… (v7)</div>
+        <div id="bootTitle">Chargement du village… (v8)</div>
         <div class="bar"><div id="bootFill" class="fill"></div></div>
         <div id="bootStage" class="sub">Chargement des bibliothèques (React, Babel, Tailwind)…</div>
         <div id="bootTime" class="time">0 s écoulées</div>
