@@ -556,11 +556,12 @@ const TERRAIN: Terrain[] = (() => {
   return g;
 })();
 const terrainAt = (i: number, j: number): Terrain => TERRAIN[j * GRID + i] || "";
-// Couleurs de terrain : exploré / brouillard.
+// Couleurs de terrain : exploré / brouillard. Le brouillard est uniforme :
+// aucune différence de couleur ne trahit le terrain non découvert.
 const TERRAIN_FILL: Record<Terrain, [string, string]> = {
   "": ["#3b4a3a", "#12160f"],
-  montagne: ["#6b6f76", "#2e3238"],
-  riviere: ["#2f5a8f", "#16222f"],
+  montagne: ["#6b6f76", "#12160f"],
+  riviere: ["#2f5a8f", "#12160f"],
 };
 
 function findPath(revealed: Set<string>, sx: number, sy: number, tx: number, ty: number): { x: number; y: number }[] | null {
@@ -821,12 +822,10 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
   const vb = full ? `0 0 ${MAP} ${MAP}` : `${camX - VIEW_W / 2} ${camY - VIEW_W / 2} ${VIEW_W} ${VIEW_W}`;
   const tiles = [];
   if (full) {
-    // Vue d'ensemble : toutes les cases, le terrain (montagne/rivière) visible même dans le brouillard.
+    // Vue d'ensemble : seules les cases découvertes sont dessinées, avec leur couleur de terrain.
     for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) {
-      const revealed = e.revealed.has(`${i},${j}`);
-      const ter = terrainAt(i, j);
-      if (!revealed && ter === "") continue; // plaine inexplorée : fond sombre
-      tiles.push(<rect key={`t${i}-${j}`} x={i * 10} y={j * 10} width={10} height={10} fill={TERRAIN_FILL[ter][revealed ? 0 : 1]} />);
+      if (!e.revealed.has(`${i},${j}`)) continue;
+      tiles.push(<rect key={`t${i}-${j}`} x={i * 10} y={j * 10} width={10} height={10} fill={TERRAIN_FILL[terrainAt(i, j)][0]} />);
     }
   } else {
     const i0 = Math.max(0, Math.floor((camX - VIEW_W / 2) / 10) - 1);
@@ -861,8 +860,8 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
     >
       {tiles}
 
-      {/* Étiquette Montagne (le terrain est déjà dessiné en cases colorées) */}
-      <g opacity={full || e.revealed.has(tileKey(408, 96)) ? 1 : 0}>
+      {/* Étiquette Montagne : seulement une fois la zone découverte (même sur la vue complète) */}
+      <g opacity={e.revealed.has(tileKey(408, 96)) ? 1 : 0}>
         <text x={402} y={102} textAnchor="middle" fontSize={7} fill="#d8dce2">Montagne</text>
       </g>
 
