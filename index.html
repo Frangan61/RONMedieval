@@ -27,6 +27,16 @@
     #boot .time { margin-top: 6px; font-size: 11px; color: #5f6a5e; }
   </style>
   <script>
+    // Preset TSX explicite : le preset intégré "typescript" ne s'applique qu'aux
+    // fichiers .ts/.tsx et doit avoir isTSX pour accepter le JSX. On l'enregistre
+    // nous-mêmes avec les bonnes options, sans dépendre du nom du fichier.
+    Babel.registerPreset("tsx-complet", {
+      presets: [
+        [Babel.availablePresets["typescript"], { allExtensions: true, isTSX: true, allowDeclareFields: true }],
+      ],
+    });
+  </script>
+  <script>
     // Diagnostics de chargement : barre de progression, chronomètre, erreurs visibles.
     (function () {
       var t0 = Date.now();
@@ -73,14 +83,14 @@
   <div id="root">
     <div id="boot">
       <div class="frame">
-        <div id="bootTitle">Chargement du village… (v8)</div>
+        <div id="bootTitle">Chargement du village… (v9)</div>
         <div class="bar"><div id="bootFill" class="fill"></div></div>
         <div id="bootStage" class="sub">Chargement des bibliothèques (React, Babel, Tailwind)…</div>
         <div id="bootTime" class="time">0 s écoulées</div>
       </div>
     </div>
   </div>
-  <script type="text/babel" data-presets="tsx,react" src="app.js?v=8"></script>
+  <script type="text/babel" data-presets="tsx-complet,react" src="app.tsx"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", function () {
