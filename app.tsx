@@ -192,6 +192,7 @@ type Engine = {
   taverneLevel: number;
   directive: null | { bld: BuildingId; x: number; y: number; endsAt: number };
   builds: { bld: BuildingId; x: number; y: number }[];
+  order: null | { text: string; at: number };
   pictos: Picto[];
   chat: ChatMsg[];
   lastVillagerMsg: number;
@@ -235,6 +236,7 @@ function newEngine(): Engine {
     taverneLevel: 0,
     directive: null,
     builds: [],
+    order: null,
     pictos: [],
     chat: [{
       id: 1, from: "systeme", at: 8 * 60,
@@ -1118,6 +1120,45 @@ function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: 
   );
 }
 
+function OrderCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
+  const [why, setWhy] = useState("");
+  const send = (order: string) => act("setOrder", why.trim() ? `${order} — ${why.trim()}` : order);
+  const presets: { label: string; order: string }[] = [
+    { label: "🪵 Bois", order: "Récoltez du bois" },
+    { label: "🪨 Pierre", order: "Récoltez de la pierre" },
+    { label: "🌾 Blé", order: "Récoltez du blé" },
+    { label: "⚙️ Fer", order: "Récoltez du fer" },
+    { label: "🔨 Forgez", order: "Forgez des armes" },
+    { label: "🛡️ Défense", order: "Préparez-vous à l'attaque" },
+    { label: "🏦 Déposez", order: "Déposez au coffre de clan" },
+    { label: "😴 Repos", order: "Reposez-vous" },
+  ];
+  return (
+    <Card title="Ordre au village (visible par tous)">
+      {e.order && (
+        <div className="mb-2 rounded-lg bg-amber-500/10 p-2 text-xs text-amber-200">
+          Ordre en place depuis {clockLabel(e.order.at)} : {e.order.text}
+          <button className="ml-2 rounded bg-white/10 px-2 py-1 text-[10px] active:bg-white/20" onClick={() => act("clearOrder")}>lever l'ordre</button>
+        </div>
+      )}
+      <div className="mb-2 text-[11px] text-white/50">Choisissez un ordre, et dites pourquoi : le villageois le voit en bandeau et dans le chat.</div>
+      <div className="flex flex-wrap gap-2">
+        {presets.map((p) => (
+          <button key={p.label} className="rounded-lg bg-white/10 px-2.5 py-2 text-[11px] active:bg-white/20" onClick={() => send(p.order)}>
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <input
+        className="mt-2 w-full rounded-lg bg-black/40 px-3 py-2.5 text-xs text-white outline-none ring-1 ring-white/10 focus:ring-amber-400/60"
+        placeholder="Pourquoi cet ordre ? (facultatif, ex : « il faut finir la taverne »)"
+        value={why}
+        onChange={(ev) => setWhy(ev.target.value)}
+      />
+    </Card>
+  );
+}
+
 function ClanCard({ e }: { e: Engine }) {
   return (
     <Card title="Coffre de clan (dépôts anonymes — finance les constructions)">
@@ -1317,6 +1358,12 @@ function App() {
         break;
       }
       case "mayorMsg": pushChat(eng, "maire", payload); break;
+      case "setOrder": {
+        eng.order = { text: payload as string, at: eng.clock };
+        pushChat(eng, "maire", `📜 Ordre : ${payload}`);
+        break;
+      }
+      case "clearOrder": eng.order = null; break;
     }
   };
 
@@ -1430,13 +1477,18 @@ function App() {
         {/* Carte */}
         <div className="relative min-h-0 flex-1">
           <MapView e={e} role={role} onMapClick={onMapClick} pendingBuild={role === "maire" ? pendingBuild : null} />
+          {e.order && (
+            <div className="absolute left-2 right-2 top-2 rounded-lg border border-amber-500/60 bg-amber-950/90 p-2 text-[11px] font-semibold text-amber-200">
+              📜 Ordre du maire : {e.order.text}
+            </div>
+          )}
           {e.waveState === "warned" && (
-            <div className="absolute left-2 right-2 top-2 rounded-lg border border-red-500/60 bg-red-950/90 p-2 text-[11px] font-semibold text-red-200">
+            <div className={`absolute left-2 right-2 rounded-lg border border-red-500/60 bg-red-950/90 p-2 text-[11px] font-semibold text-red-200 ${e.order ? "top-14" : "top-2"}`}>
               ⚠️ Attaque de gobelins à 20h00 ! Préparez-vous.
             </div>
           )}
           {e.waveState === "active" && (
-            <div className="absolute left-2 right-2 top-2 rounded-lg border border-red-500/60 bg-red-950/90 p-2 text-[11px] font-semibold text-red-100">
+            <div className={`absolute left-2 right-2 rounded-lg border border-red-500/60 bg-red-950/90 p-2 text-[11px] font-semibold text-red-100 ${e.order ? "top-14" : "top-2"}`}>
               🧟 La horde descend de la montagne ! Touchez les gobelins pour les intercepter.
             </div>
           )}
@@ -1538,8 +1590,11 @@ function App() {
           </Modal>
         )}
         {modal === "ordres" && (
-          <Modal title="📜 Ordres du maire : constructions" onClose={() => setModal(null)}>
-            <BuildCard e={e} act={act} pendingBuild={pendingBuild} cancelBuild={() => setPendingBuild(null)} />
+          <Modal title="📜 Ordres du maire" onClose={() => setModal(null)}>
+            <div className="flex flex-col gap-3">
+              <OrderCard e={e} act={act} />
+              <BuildCard e={e} act={act} pendingBuild={pendingBuild} cancelBuild={() => setPendingBuild(null)} />
+            </div>
           </Modal>
         )}
         {modal === "coffre" && (
@@ -1576,7 +1631,7 @@ function App() {
                 <li>😴 <b>Épuisement</b> : à énergie 0, toutes les actions continuent mais 3× plus lentement. Repos à la mairie ou à la taverne pour récupérer.</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
                 <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
-                <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous et ses constructions. Il reste à la mairie ; le coffre de clan finance.</li>
+                <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous et ses constructions. Dans 📜 Ordres, il donne aussi des <b>ordres au village</b> (avec la raison), que le villageois voit en bandeau. Il reste à la mairie ; le coffre de clan finance.</li>
                 <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. La horde descend de la montagne le jour 2 à 20h00. Si le maire meurt, tout le monde perd.</li>
               </ul>
               <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
