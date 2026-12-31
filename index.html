@@ -19,30 +19,63 @@
   <script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
   <style>
     html, body { margin: 0; padding: 0; background: #000; overscroll-behavior: none; }
-    #boot { color: #9ca3af; font-family: system-ui, sans-serif; text-align: center; padding: 40vh 16px 0; white-space: pre-wrap; }
+    #boot { color: #c9d1c5; font-family: system-ui, sans-serif; text-align: center; padding: 38vh 16px 0; white-space: pre-wrap; }
+    #boot .frame { max-width: 320px; margin: 0 auto; }
+    #boot .bar { margin-top: 12px; height: 8px; background: #26301f; border-radius: 4px; overflow: hidden; }
+    #boot .fill { height: 100%; width: 5%; background: #5ab0f0; transition: width .3s; }
+    #boot .sub { margin-top: 8px; font-size: 12px; color: #8b968a; }
+    #boot .time { margin-top: 6px; font-size: 11px; color: #5f6a5e; }
   </style>
+  <script>
+    // Diagnostics de chargement : barre de progression, chronomètre, erreurs visibles.
+    (function () {
+      var t0 = Date.now();
+      window.__ronmStage = function (pct, label) {
+        var bar = document.getElementById("bootFill");
+        var stage = document.getElementById("bootStage");
+        if (bar) bar.style.width = pct + "%";
+        if (stage) stage.textContent = label;
+      };
+      window.__ronmReady = function () {
+        window.__ronmStage(100, "Le village est prêt !");
+        setTimeout(function () {
+          var b = document.getElementById("boot");
+          if (b) b.remove();
+        }, 400);
+      };
+      window.addEventListener("error", function (ev) {
+        var t = document.getElementById("bootTitle");
+        var bar = document.getElementById("bootFill");
+        if (t) t.textContent = "⚠️ Erreur : " + (ev.message || "inconnue")
+          + (ev.filename ? "\n" + ev.filename.split("/").pop() + " ligne " + ev.lineno : "");
+        if (bar) bar.style.background = "#e05a5a";
+      });
+      window.addEventListener("unhandledrejection", function (ev) {
+        var t = document.getElementById("bootTitle");
+        if (t) t.textContent = "⚠️ Erreur (promesse) : " + (ev.reason && (ev.reason.message || ev.reason) || "inconnue");
+      });
+      setInterval(function () {
+        var el = document.getElementById("bootTime");
+        if (el) el.textContent = Math.floor((Date.now() - t0) / 1000) + " s écoulées";
+      }, 500);
+      window.addEventListener("DOMContentLoaded", function () {
+        // Les bibliothèques (scripts synchrones du head) sont déjà chargées ici.
+        window.__ronmStage(85, "Transpilation du code du jeu…");
+      });
+    })();
+  </script>
 </head>
 <body>
-  <div id="root"><div id="boot">Chargement du village… (v5)</div></div>
-  <script>
-    // Diagnostics : si quelque chose casse, on l'affiche à l'écran au lieu d'une page figée.
-    window.addEventListener("error", function (ev) {
-      var b = document.getElementById("boot");
-      if (b) b.textContent = "Erreur : " + (ev.message || "inconnue")
-        + (ev.filename ? "\n" + ev.filename + " ligne " + ev.lineno : "");
-    });
-    window.addEventListener("unhandledrejection", function (ev) {
-      var b = document.getElementById("boot");
-      if (b) b.textContent = "Erreur (promesse) : " + (ev.reason && (ev.reason.message || ev.reason) || "inconnue");
-    });
-  </script>
-  <script>
-    // Le code du jeu est en TSX (TypeScript + JSX) : on enregistre un preset
-    // Babel qui accepte les deux, puis on transpile dans le navigateur.
-    Babel.registerPreset("tsx", {
-      presets: [[Babel.availablePresets["typescript"], { allExtensions: true, isTSX: true }]],
-    });
-  </script>
+  <div id="root">
+    <div id="boot">
+      <div class="frame">
+        <div id="bootTitle">Chargement du village… (v6)</div>
+        <div class="bar"><div id="bootFill" class="fill"></div></div>
+        <div id="bootStage" class="sub">Chargement des bibliothèques (React, Babel, Tailwind)…</div>
+        <div id="bootTime" class="time">0 s écoulées</div>
+      </div>
+    </div>
+  </div>
   <script type="text/babel" data-presets="tsx,react" src="app.js"></script>
   <script>
     if ("serviceWorker" in navigator) {

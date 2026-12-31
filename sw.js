@@ -1,5 +1,6 @@
 // Service worker minimal : met le jeu en cache pour qu'il s'ouvre même hors ligne.
-const CACHE = "ronm-v4";
+// Les navigations sont en "réseau d'abord" pour que la page affichée soit toujours à jour.
+const CACHE = "ronm-v6";
 const SHELL = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
@@ -18,6 +19,7 @@ self.addEventListener("activate", (e) => {
 
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
+  const isNav = e.request.mode === "navigate";
   e.respondWith(
     caches.match(e.request).then((hit) => {
       const net = fetch(e.request)
@@ -29,7 +31,8 @@ self.addEventListener("fetch", (e) => {
           return res;
         })
         .catch(() => hit);
-      return hit || net;
+      // Navigation : réseau d'abord (page toujours à jour), cache en secours hors ligne.
+      return isNav ? net : (hit || net);
     })
   );
 });
