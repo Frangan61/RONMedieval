@@ -23,3 +23,5 @@ Adresse : `https://<compte>.github.io/<depot>/`
 - `app.js` : le jeu (moteur de simulation, carte SVG, interface).
 - `manifest.webmanifest` + `sw.js` : installation PWA et cache hors ligne.
 - `icons/gen-icons.js` : génère les icônes PNG (aucune dépendance, exécuté par le workflow de déploiement).
+
+> Maquette v1 : carte 160x160, hot-seat maire + villageois.
