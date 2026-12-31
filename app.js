@@ -638,6 +638,21 @@ function Card({ title, children, tone = "white" }: { title: string; children: Re
   );
 }
 
+// Fenêtre modale (popup) : s'ouvre par un bouton, se ferme en touchant dehors ou Fermer.
+function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  return (
+    <div className="absolute inset-0 z-40 flex flex-col justify-end bg-black/60" onClick={onClose}>
+      <div className="max-h-[80%] overflow-y-auto rounded-t-2xl border-t border-white/20 bg-[#12160f] p-3 pb-6" onClick={(ev) => ev.stopPropagation()}>
+        <div className="mb-2 flex items-center justify-between">
+          <div className="text-sm font-bold">{title}</div>
+          <button className="rounded-lg bg-white/10 px-3 py-1.5 text-xs active:bg-white/20" onClick={onClose}>Fermer ✕</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function MapView({ e, role, onMapClick }: { e: Engine; role: "maire" | "villageois"; onMapClick: (x: number, y: number) => void }) {
   const isMayor = role === "maire";
   const viewer = isMayor ? e.mayor : e.villager;
@@ -849,35 +864,39 @@ function ForgeCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => v
   const v = e.villager;
   if (dist(v.x, v.y, FORGE.x, FORGE.y) >= 5) return null;
   return (
-    <Card title="Forge : fabrications précises">
-      <div className="flex flex-col gap-2">
+    <div className="border-t border-white/10 bg-stone-900/80 px-3 py-2">
+      <div className="mb-1 text-[11px] font-semibold text-amber-200">🔨 Forge</div>
+      <div className="flex flex-wrap gap-2">
         {(Object.keys(CRAFTS) as CraftRecipe[]).map((r) => {
           const c = CRAFTS[r];
           const can = (Object.keys(c.cost) as ResKey[]).every((k) => v.inv[k] >= (c.cost[k] ?? 0)) && !(r === "gourdin" && v.weapon >= 1) && !(r === "epeeFer" && v.weapon === 2);
           return (
-            <button key={r} className="rounded-lg bg-stone-600/80 px-3 py-3 text-left text-xs text-white active:bg-stone-500 disabled:opacity-40" disabled={!can} onClick={() => act("craft", r)}>
-              🔨 {c.label} ({Object.entries(c.cost).map(([k, n]) => `${n} ${RES[k as ResKey].label.toLowerCase()}`).join(" + ")}, {c.minutes} min) {c.desc && `· ${c.desc}`}
+            <button key={r} className="rounded-lg bg-stone-600/80 px-2.5 py-1.5 text-[11px] text-white active:bg-stone-500 disabled:opacity-40" disabled={!can} onClick={() => act("craft", r)}>
+              {c.label} ({Object.entries(c.cost).map(([k, n]) => `${n} ${RES[k as ResKey].label.toLowerCase()}`)} · {c.minutes} min{c.desc ? ` · ${c.desc}` : ""})
             </button>
           );
         })}
       </div>
-    </Card>
+    </div>
   );
 }
 
 function AltarCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
   const v = e.villager;
   if (!ALTARS.some((a) => dist(v.x, v.y, a.x, a.y) < 5)) return null;
+  const carried = (Object.keys(RES) as ResKey[]).filter((k) => v.inv[k] >= 1);
   return (
-    <Card title="Autel des marchands" tone="fuchsia">
-      <div className="mb-2 text-[11px] text-fuchsia-200/70">Conversion secrète : personne ne saura jamais. Les passants vous voient juste arriver.</div>
-      {(Object.keys(RES) as ResKey[]).map((k) => (
-        <button key={k} className="mb-1 w-full rounded-lg bg-fuchsia-900/60 px-3 py-2.5 text-left text-xs text-white active:bg-fuchsia-800 disabled:opacity-40"
-          disabled={v.inv[k] < 1} onClick={() => act("convert", k)}>
-          Convertir {Math.floor(v.inv[k])} {RES[k].label} → +{(v.inv[k] * PREMIUM_RATE[k]).toFixed(2)} 💎
-        </button>
-      ))}
-    </Card>
+    <div className="border-t border-white/10 bg-fuchsia-950/70 px-3 py-2">
+      <div className="mb-1 text-[11px] font-semibold text-fuchsia-200">⛩️ Autel des marchands — conversion secrète</div>
+      {carried.length === 0 && <div className="text-[11px] text-white/50">Votre sac est vide : rien à convertir.</div>}
+      <div className="flex flex-wrap gap-2">
+        {carried.map((k) => (
+          <button key={k} className="rounded-lg bg-fuchsia-900/70 px-2.5 py-1.5 text-[11px] text-white active:bg-fuchsia-800" onClick={() => act("convert", k)}>
+            {RES[k].label} ×{Math.floor(v.inv[k])} → +{(v.inv[k] * PREMIUM_RATE[k]).toFixed(2)} 💎
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -1087,7 +1106,7 @@ function App() {
   const [role, setRole] = useState<"villageois" | "maire">("villageois");
   const [pendingPicto, setPendingPicto] = useState<string | null>(null);
   const [started, setStarted] = useState(false);
-  const [tab, setTab] = useState(0);
+  const [modal, setModal] = useState<string | null>(null);
 
   useEffect(() => {
     const iv = setInterval(() => {
@@ -1112,8 +1131,8 @@ function App() {
         const c = contextAction(eng);
         if (c.kind === "gather") v.task = { kind: "gather", nodeId: c.nodeId };
         else if (c.kind === "depositMenu") {
-          setTab(0); // ouvre l'onglet Perso où se trouve le menu de dépôt
-          v.status = "Choisissez un dépôt dans l'onglet Perso.";
+          setModal("mairie");
+          v.status = "Choisissez un dépôt.";
         } else if (c.kind === "rest") v.task = { kind: "rest" };
         else if (c.kind === "craft") actCraft(eng, c.recipe);
         else if (c.kind === "convert") {
@@ -1272,20 +1291,9 @@ function App() {
     }
   };
 
-  const switchRole = (r: "villageois" | "maire") => { setRole(r); setTab(0); };
 
-  // Onglets du panneau bas, selon le rôle
-  const tabs: { label: string; content: React.ReactNode }[] = role === "villageois"
-    ? [
-      { label: "🎒 Perso", content: (<div className="flex flex-col gap-3"><VillagerStatCard e={e} /><DepositCard e={e} act={act} /><VillagerChestCard e={e} act={act} /><VillagerInvCard e={e} /><SkillsCard e={e} /><ForgeCard e={e} act={act} /><AltarCard e={e} act={act} /></div>) },
-      { label: "💬 Chat", content: (<div className="flex flex-col gap-3"><ChatCard e={e} act={act} role="villageois" /><LogCard e={e} /></div>) },
-    ]
-    : [
-      { label: "📜 Ordres", content: (<div className="flex flex-col gap-3"><MayorStatusCard e={e} act={act} /><DirectiveCard e={e} act={act} /></div>) },
-      { label: "🏦 Coffre", content: (<div className="flex flex-col gap-3"><ClanCard e={e} act={act} /></div>) },
-      { label: "📍 Marque", content: (<div className="flex flex-col gap-3"><PictoCard e={e} picto={pendingPicto} setPicto={setPendingPicto} /><LogCard e={e} /></div>) },
-      { label: "💬 Chat", content: (<div className="flex flex-col gap-3"><ChatCard e={e} act={act} role="maire" /></div>) },
-    ];
+
+  const switchRole = (r: "villageois" | "maire") => { setRole(r); setModal(null); };
 
   return (
     <div className="flex h-[100dvh] justify-center bg-black">
@@ -1349,33 +1357,70 @@ function App() {
           )}
         </div>
 
-        {/* Panneau bas à onglets */}
-        <div className="flex h-[40dvh] flex-col border-t border-white/10 bg-[#12160f]">
-          <div className="flex border-b border-white/10">
-            {tabs.map((t, i) => (
-              <button key={t.label} className={`flex-1 py-2.5 text-[11px] font-semibold ${tab === i ? "border-b-2 border-emerald-400 text-white" : "text-white/50"}`} onClick={() => setTab(i)}>
-                {t.label}
-              </button>
-            ))}
+        {/* Panneaux contextuels (forge, autel) : apparaissent quand on est à côté */}
+        {role === "villageois" && <ForgeCard e={e} act={act} />}
+        {role === "villageois" && <AltarCard e={e} act={act} />}
+
+        {/* Bandeau de statut compact, toujours visible */}
+        {role === "villageois" ? (
+          <div className="flex items-center gap-3 border-t border-white/10 bg-black/70 px-3 py-1.5 text-[10px]">
+            <span>❤️ {Math.round(e.villager.hp)}</span>
+            <span>⚡ {Math.round(e.villager.energy)}</span>
+            <span>🎒 {Math.floor(invTotal(e.villager.inv))}/{CARRY_CAP}</span>
+            <span>💎 {e.villager.premiumLocked.toFixed(2)}</span>
           </div>
-          <div className="flex-1 overflow-y-auto p-3">
-            {tabs[tab]?.content}
+        ) : (
+          <div className="flex items-center gap-3 border-t border-white/10 bg-black/70 px-3 py-1.5 text-[10px]">
+            <span>❤️ maire {Math.round(e.mayor.hp)}/250</span>
+            <span>💎 {e.mayor.premiumLocked.toFixed(2)}</span>
+            <span className="truncate text-white/50">{e.mayor.status}</span>
           </div>
+        )}
+
+        {/* Navigation bas : boutons qui ouvrent des fenêtres (pas de scroll de page) */}
+        <div className="flex border-t border-white/10 bg-[#12160f]">
+          {(role === "villageois"
+            ? [
+              { icon: "🎒", label: "Sac", id: "sac" },
+              { icon: "🏦", label: "Mairie", id: "mairie" },
+              { icon: "💬", label: "Chat", id: "chat" },
+            ]
+            : [
+              { icon: "👑", label: "Maire", id: "maire" },
+              { icon: "📜", label: "Ordres", id: "ordres" },
+              { icon: "🏦", label: "Coffre", id: "coffre" },
+              { icon: "📍", label: "Marque", id: "marque" },
+              { icon: "💬", label: "Chat", id: "chat" },
+            ]
+          ).map((b) => (
+            <button key={b.id} className="flex-1 py-2 text-center active:bg-white/10" onClick={() => setModal(b.id)}>
+              <div className="text-lg leading-5">{b.icon}</div>
+              <div className="text-[9px] text-white/60">{b.label}</div>
+            </button>
+          ))}
         </div>
 
-        {/* Écran d'accueil */}
-        {!started && (
-          <div className="absolute inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/90 p-4">
-            <div className="w-full max-w-md rounded-xl border border-white/15 bg-stone-900 p-5 shadow-2xl">
-              <h2 className="text-xl font-bold">Maquette mobile : 1 maire + 1 villageois</h2>
-              <ul className="mt-3 space-y-2 text-sm text-white/75">
-                <li>🗺️ <b>Un vrai terrain</b> : des forêts faites de dizaines d'arbres, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer. Tout s'épuise arbre par arbre (seul le blé repousse).</li>
-                <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous.</li>
-                <li>🧭 <b>Exploration case par case</b> : on ne se déplace qu'à travers les zones découvertes, plus une seule case de frontière par clic. Traverser l'inconnu est impossible ; chaque nouvelle case coûte un vrai voyage.</li>
-                <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel, coffre de clan (anonyme) ou chantier (anonyme).</li>
-                <li>🌱 <b>Le champ</b> n'existe pas au début : c'est une directive du maire, plantée près de la mairie (les semences sont dans le coffre de clan).</li>
-                <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
-                <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
-                <li>🟡 <b>Maire</b> : toute la carte, une directive, le coffre de clan, des pictogrammes visibles de tous, le chat public. Il peut aussi marcher jusqu'à un autel...</li>
-                <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. La horde descend de la montagne le jour 2 à 20h00. Si le maire meurt, tout le monde perd.</li>
-              </ul>
+        {/* Fenêtres (modales) */}
+        {modal === "sac" && (
+          <Modal title="🎒 Sac et compétences" onClose={() => setModal(null)}>
+            <div className="flex flex-col gap-3">
+              <VillagerInvCard e={e} />
+              <VillagerStatCard e={e} />
+              <SkillsCard e={e} />
+            </div>
+          </Modal>
+        )}
+        {modal === "mairie" && (
+          <Modal title="🏦 Mairie : dépôts et coffre personnel" onClose={() => setModal(null)}>
+            <div className="flex flex-col gap-3">
+              <DepositCard e={e} act={act} />
+              <VillagerChestCard e={e} act={act} />
+            </div>
+          </Modal>
+        )}
+        {modal === "chat" && (
+          <Modal title="💬 Chat" onClose={() => setModal(null)}>
+            <div className="flex flex-col gap-3">
+              <ChatCard e={e} act={act} role={role} />
+              <LogCard e={e} />
+            </div>
