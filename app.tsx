@@ -88,8 +88,14 @@ const ALTARS = [
 
 const TOWN = { x: 80, y: 80 };
 const FORGE = { x: 90, y: 91 };
-const FIELD_SPOT = { x: 64, y: 61 }; // le champ se plante ici (directive du maire)
 const GOB_SPAWN = { x: 163, y: 48 }; // depuis la montagne
+
+// Parcelles constructibles autour du village (cadrillages en pointillés sur la carte).
+const PARCEL_SPOTS = [
+  { x: 68, y: 70 }, { x: 80, y: 66 }, { x: 92, y: 70 }, { x: 102, y: 80 },
+  { x: 64, y: 80 }, { x: 96, y: 64 }, { x: 60, y: 92 }, { x: 104, y: 96 },
+  { x: 72, y: 96 }, { x: 84, y: 100 }, { x: 56, y: 72 }, { x: 92, y: 100 },
+];
 
 // Terrain : montagne (nord-est) et rivière (traverse le sud)
 const MOUNTAIN_PATH = "M 105 0 L 141 0 L 161 13 L 163 54 L 146 77 L 122 64 L 105 29 Z";
@@ -112,13 +118,14 @@ const CHAT_COOLDOWN = 60;
 const REVEAL_RADIUS = 13;
 const LOCAL_SIGHT = 15; // on ne voit les gisements et autels qu'autour de son personnage (aucune icône sur la carte)
 
-type DirId = "champ" | "l1" | "l2";
+type BuildingId = "champ" | "atelier1" | "atelier2" | "maison";
 
-const DIRECTIVES: { id: DirId; label: string; need: Record<string, number>; buildMin: number; gain: string }[] = [
-  { id: "champ", label: "Planter un champ de blé (près de la mairie)", need: { bois: 60, ble: 20 }, buildMin: 240, gain: "Nourriture renouvelable à côté du village (20 blé = semences)" },
-  { id: "l1", label: "Construire l'atelier de bûcheron (niv. 1)", need: { bois: 100, pierre: 40 }, buildMin: 120, gain: "+25% de récolte de bois" },
-  { id: "l2", label: "Améliorer l'atelier de bûcheron (niv. 2)", need: { bois: 220, pierre: 120 }, buildMin: 240, gain: "+55% de récolte de bois" },
-];
+const BUILDINGS: Record<BuildingId, { label: string; icon: string; need: Record<string, number>; buildMin: number; gain: string }> = {
+  champ: { label: "Champ de blé", icon: "🌾", need: { bois: 60, ble: 20 }, buildMin: 240, gain: "Nourriture renouvelable (20 blé = semences)" },
+  atelier1: { label: "Atelier de bûcheron (niv. 1)", icon: "🪓", need: { bois: 100, pierre: 40 }, buildMin: 120, gain: "+25% de récolte de bois" },
+  atelier2: { label: "Atelier de bûcheron (niv. 2)", icon: "🪓", need: { bois: 220, pierre: 120 }, buildMin: 240, gain: "+55% de récolte de bois (remplace le niv. 1)" },
+  maison: { label: "Maison", icon: "🏠", need: { bois: 30, pierre: 10 }, buildMin: 90, gain: "+5 habitants : le village grandit" },
+};
 
 type CraftRecipe = "gourdin" | "lingotFer" | "epeeFer";
 
@@ -165,8 +172,8 @@ type Engine = {
   nodes: ResourceNode[];
   clan: Inv;
   atelierLevel: number;
-  hasField: boolean;
-  directive: null | { defId: DirId; filled: Record<string, number>; phase: "collect" | "building"; buildEndsAt: number };
+  directive: null | { bld: BuildingId; parcel: number; endsAt: number };
+  parcels: { x: number; y: number; built: BuildingId | null }[];
   pictos: Picto[];
   chat: ChatMsg[];
   lastVillagerMsg: number;
@@ -207,12 +214,12 @@ function newEngine(): Engine {
     nodes: genNodes(),
     clan,
     atelierLevel: 0,
-    hasField: false,
     directive: null,
+    parcels: PARCEL_SPOTS.map((p) => ({ x: p.x, y: p.y, built: null as BuildingId | null })),
     pictos: [],
     chat: [{
       id: 1, from: "systeme", at: 8 * 60,
-      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, choisissez le dépôt (coffre perso, coffre de clan ou chantier). La montagne (nord-est) cache la pierre et le fer. La horde attaquera le jour 2 à 20h00.",
+      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit sur les parcelles libres. La horde attaquera le jour 2 à 20h00.",
     }],
     lastVillagerMsg: -9999,
     goblins: [],
@@ -556,15 +563,21 @@ function stepMayor(e: Engine, dtMin: number) {
       m.status = "En promenade...";
     }
   }
-  if (e.directive && e.directive.phase === "building" && e.clock >= e.directive.buildEndsAt) {
-    const def = DIRECTIVES.find((d) => d.id === e.directive!.defId)!;
-    if (def.id === "champ") {
-      e.hasField = true;
-      e.nodes.push({ id: "champ-0", label: "Champ du village", kind: "ble", x: FIELD_SPOT.x, y: FIELD_SPOT.y, stock: 150, maxStock: 150, icon: "🌾", regen: 8 });
+  if (e.directive && e.clock >= e.directive.endsAt) {
+    const def = BUILDINGS[e.directive.bld];
+    const p = e.parcels[e.directive.parcel];
+    p.built = e.directive.bld;
+    if (e.directive.bld === "champ") {
+      e.nodes.push({ id: `champ-${e.nextId++}`, label: "Champ du village", kind: "ble", x: p.x, y: p.y, stock: 150, maxStock: 150, icon: "🌾", regen: 8 });
       pushLog(e, "🌱 Le champ de blé du village est planté ! Il repousse en continu.");
+    } else if (e.directive.bld === "atelier1") {
+      e.atelierLevel = 1;
+      pushLog(e, `🏗️ ${def.label} terminé ! ${def.gain}.`);
+    } else if (e.directive.bld === "atelier2") {
+      e.atelierLevel = 2;
+      pushLog(e, `🏗️ ${def.label} terminé ! ${def.gain}.`);
     } else {
-      e.atelierLevel = def.id === "l1" ? 1 : 2;
-      pushLog(e, `🏗️ ${def.label.split(" (")[0]} terminé ! ${def.gain}.`);
+      pushLog(e, `🏠 Une nouvelle maison est achevée ! ${def.gain}.`);
     }
     e.directive = null;
   }
@@ -624,7 +637,7 @@ function contextAction(e: Engine): CtxAction {
       best = { kind: "craft", recipe: canCraft[0], label: `Fabriquer : ${CRAFTS[canCraft[0]].label}` };
     }
   }
-  // Mairie : menu de dépôt (perso / clan / chantier), ou repos si vide
+  // Mairie : menu de dépôt (perso / clan), ou repos si vide
   if (dist(v.x, v.y, TOWN.x, TOWN.y) < 5 && dist(v.x, v.y, TOWN.x, TOWN.y) < bestD) {
     if (invTotal(v.inv) > 0) {
       bestD = dist(v.x, v.y, TOWN.x, TOWN.y);
@@ -691,7 +704,7 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-function MapView({ e, role, onMapClick }: { e: Engine; role: "maire" | "villageois"; onMapClick: (x: number, y: number) => void }) {
+function MapView({ e, role, onMapClick, pendingBuild }: { e: Engine; role: "maire" | "villageois"; onMapClick: (x: number, y: number) => void; pendingBuild: BuildingId | null }) {
   const isMayor = role === "maire";
   const viewer = isMayor ? e.mayor : e.villager;
   const near = (x: number, y: number) => dist(viewer.x, viewer.y, x, y) < LOCAL_SIGHT;
@@ -745,6 +758,44 @@ function MapView({ e, role, onMapClick }: { e: Engine; role: "maire" | "villageo
         <text x={FORGE.x} y={FORGE.y + 2} textAnchor="middle" fontSize={4.8}>🔨</text>
         <text x={FORGE.x} y={FORGE.y + 7.6} textAnchor="middle" fontSize={3} fill="#d8c8b0">Forge</text>
       </g>
+
+      {/* Parcelles constructibles : cadrillage en pointillés si libre, bâtiment sinon */}
+      {e.parcels.map((p, idx) => {
+        const vis = isMayor || e.revealed.has(tileKey(p.x, p.y));
+        if (!vis) return null;
+        if (!p.built) {
+          return (
+            <g key={`p${idx}`}>
+              <rect x={p.x - 4} y={p.y - 3.5} width={8} height={7} rx={0.6}
+                fill={pendingBuild ? "rgba(240,192,64,0.14)" : "none"}
+                stroke={pendingBuild ? "#f0c040" : "#e8d9a0"} strokeWidth={pendingBuild ? 0.7 : 0.45}
+                strokeDasharray="1.4 1.1" opacity={0.85} />
+              {pendingBuild && (
+                <text x={p.x} y={p.y + 2} textAnchor="middle" fontSize={5} fill="#f0c040">+</text>
+              )}
+            </g>
+          );
+        }
+        if (p.built === "champ") {
+          return (
+            <g key={`p${idx}`}>
+              <rect x={p.x - 5.5} y={p.y - 4} width={11} height={8} fill="#8a6a45" stroke="#5f482c" strokeWidth={0.4} />
+              {[0, 1, 2, 3].map((i) => (
+                <line key={i} x1={p.x - 5.5} y1={p.y - 2.8 + i * 2} x2={p.x + 5.5} y2={p.y - 2.8 + i * 2} stroke="#a8804f" strokeWidth={0.35} />
+              ))}
+              <text x={p.x} y={p.y - 5} textAnchor="middle" fontSize={2.8} fill="#e8d9a0">Champ</text>
+            </g>
+          );
+        }
+        return (
+          <g key={`p${idx}`}>
+            <rect x={p.x - 4} y={p.y - 3.5} width={8} height={7} rx={0.8}
+              fill={p.built === "maison" ? "#8a6d3b" : "#6b5a48"} stroke="#3f3626" strokeWidth={0.5} />
+            <line x1={p.x - 4} y1={p.y - 1} x2={p.x + 4} y2={p.y - 1} stroke="#5f4d33" strokeWidth={0.4} />
+            <text x={p.x} y={p.y + 2.6} textAnchor="middle" fontSize={4}>{BUILDINGS[p.built].icon}</text>
+          </g>
+        );
+      })}
 
       {/* Gisements : visibles seulement autour du personnage (jamais d'icône sur la carte) */}
       {e.nodes.map((n) => {
@@ -837,21 +888,15 @@ function DepositCard({ e, act }: { e: Engine; act: (a: string, payload?: any) =>
   const v = e.villager;
   const atTown = dist(v.x, v.y, TOWN.x, TOWN.y) < 5;
   if (!atTown || invTotal(v.inv) === 0) return null;
-  const d = e.directive && e.directive.phase === "collect" ? DIRECTIVES.find((x) => x.id === e.directive!.defId)! : null;
   return (
     <Card title="Déposer vos ressources (mairie)" tone="sky">
       <div className="flex flex-col gap-2">
         <button className="rounded-lg bg-emerald-800/70 px-3 py-2.5 text-left text-xs active:bg-emerald-700" onClick={() => act("deposit", "clan")}>
-          🏛️ Tout au coffre de clan <span className="text-white/50">(anonyme)</span>
+          🏛️ Tout au coffre de clan <span className="text-white/50">(anonyme — sert aux constructions du maire)</span>
         </button>
         <button className="rounded-lg bg-amber-800/70 px-3 py-2.5 text-left text-xs active:bg-amber-700" onClick={() => act("deposit", "perso")}>
           🎒 Tout dans mon coffre personnel
         </button>
-        {d && (
-          <button className="rounded-lg bg-sky-800/70 px-3 py-2.5 text-left text-xs active:bg-sky-700" onClick={() => act("deposit", "directive")}>
-            🏗️ Aider le chantier : {d.label.split(" (")[0]} <span className="text-white/50">(anonyme)</span>
-          </button>
-        )}
       </div>
     </Card>
   );
@@ -965,56 +1010,44 @@ function MayorStatusCard({ e, act }: { e: Engine; act: (a: string, payload?: any
   );
 }
 
-function DirectiveCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
-  const def = e.directive ? DIRECTIVES.find((d) => d.id === e.directive!.defId)! : null;
-  const available = DIRECTIVES.filter((d) =>
-    d.id === "champ" ? !e.hasField : d.id === "l1" ? e.atelierLevel === 0 : e.atelierLevel === 1
+function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: string, payload?: any) => void; pendingBuild: BuildingId | null; cancelBuild: () => void }) {
+  if (e.directive) {
+    const def = BUILDINGS[e.directive.bld];
+    const rest = Math.max(0, Math.ceil(e.directive.endsAt - e.clock));
+    return (
+      <Card title="Chantier en cours (1 maximum)">
+        <div className="text-xs font-semibold">{def.icon} {def.label}</div>
+        <div className="mt-1 text-xs text-white/70">Terminé à {clockLabel(e.directive.endsAt)} ({rest} min de jeu restantes).</div>
+      </Card>
+    );
+  }
+  if (pendingBuild) {
+    const def = BUILDINGS[pendingBuild];
+    return (
+      <Card title="Placement du bâtiment" tone="amber">
+        <div className="text-xs">Touchez une <b>parcelle libre</b> (cadrillage en pointillés) pour y construire : <b>{def.label}</b>.</div>
+        <button className="mt-2 w-full rounded-lg bg-red-900/60 px-3 py-2 text-[11px] text-white active:bg-red-800" onClick={cancelBuild}>Annuler</button>
+      </Card>
+    );
+  }
+  const buildable = (Object.keys(BUILDINGS) as BuildingId[]).filter((id) =>
+    id === "atelier1" ? e.atelierLevel === 0 : id === "atelier2" ? e.atelierLevel === 1 : true
   );
   return (
-    <Card title="Directive (1 maximum en maquette)">
-      {!e.directive && available.map((d) => (
-        <button key={d.id} className="mb-2 w-full rounded-lg bg-emerald-800/70 px-3 py-3 text-left text-xs text-white active:bg-emerald-700" onClick={() => act("newDirective", d.id)}>
-          📜 {d.label}<br /><span className="text-white/60">{Object.entries(d.need).map(([k, n]) => `${n} ${RES[k as ResKey].label.toLowerCase()}`).join(" + ")} · {d.gain}</span>
-        </button>
-      ))}
-      {e.directive && def && (
-        <div>
-          <div className="mb-2 text-xs font-semibold">{def.label}</div>
-          {e.directive.phase === "collect" ? (
-            <div className="flex flex-col gap-3">
-              <div className="mb-1 text-[11px] text-white/50">Le chantier se remplit depuis le coffre de clan. Faites déposer la récolte à la mairie (« Tout au coffre de clan » ou « Aider le chantier »), puis affectez-la ici.</div>
-              {(Object.keys(def.need) as ResKey[]).map((k) => {
-                const filled = Math.floor(e.directive!.filled[k]);
-                const coffre = Math.floor(e.clan[k]);
-                const reste = def.need[k] - filled;
-                return (
-                  <div key={k}>
-                    <div className="flex justify-between text-[11px] text-white/70">
-                      <span>{RES[k].label}</span>
-                      <span>{filled} / {def.need[k]} (coffre de clan : {coffre})</span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded bg-white/10">
-                      <div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, (e.directive!.filled[k] / def.need[k]) * 100)}%` }} />
-                    </div>
-                    {reste <= 0 ? (
-                      <div className="mt-1 text-[11px] text-emerald-300">✔ Quota atteint pour cette ressource.</div>
-                    ) : (
-                      <button className="mt-1 w-full rounded-lg bg-emerald-900/70 px-3 py-2 text-[11px] text-white active:bg-emerald-800 disabled:opacity-40"
-                        disabled={coffre < 1}
-                        onClick={() => act("fund", k)}>
-                        {coffre < 1 ? `Aucun(e) ${RES[k].label.toLowerCase()} dans le coffre de clan` : `Affecter ${Math.min(coffre, reste)} depuis le coffre de clan (anonyme)`}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-              <button className="rounded-lg bg-red-900/60 px-3 py-2 text-[11px] text-white active:bg-red-800" onClick={() => act("cancelDirective")}>Abandonner (rembourse au coffre)</button>
-            </div>
-          ) : (
-            <div className="text-xs text-white/70">🏗️ {def.id === "champ" ? "Plantation" : "Construction"} en cours... terminée à {clockLabel(e.directive.buildEndsAt)}</div>
-          )}
-        </div>
-      )}
+    <Card title="Construire sur une parcelle (maire)">
+      <div className="mb-2 text-[11px] text-white/50">Les ressources sont prises dans le coffre de clan. Choisissez un bâtiment, puis touchez une parcelle libre sur la carte.</div>
+      {buildable.map((id) => {
+        const def = BUILDINGS[id];
+        const can = (Object.keys(def.need) as ResKey[]).every((k) => e.clan[k] >= def.need[k]);
+        return (
+          <button key={id} disabled={!can}
+            className="mb-2 w-full rounded-lg bg-emerald-800/70 px-3 py-3 text-left text-xs text-white active:bg-emerald-700 disabled:opacity-40"
+            onClick={() => act("chooseBuild", id)}>
+            🏗️ {def.label}<br />
+            <span className="text-white/60">{(Object.keys(def.need) as ResKey[]).map((k) => `${def.need[k]} ${RES[k].label.toLowerCase()}`).join(" + ")} · {def.buildMin / 60} h de jeu · {def.gain}</span>
+          </button>
+        );
+      })}
     </Card>
   );
 }
@@ -1153,6 +1186,7 @@ function App() {
   const [, setTick] = useState(0);
   const [role, setRole] = useState<"villageois" | "maire">("villageois");
   const [pendingPicto, setPendingPicto] = useState<string | null>(null);
+  const [pendingBuild, setPendingBuild] = useState<BuildingId | null>(null);
   const [started, setStarted] = useState(false);
   const [modal, setModal] = useState<string | null>(null);
 
@@ -1194,21 +1228,8 @@ function App() {
       case "stop": v.task = { kind: "idle" }; break;
       case "craft": actCraft(eng, payload as CraftRecipe); break;
       case "deposit": {
-        const mode = payload as "perso" | "clan" | "directive";
-        if (mode === "directive" && eng.directive && eng.directive.phase === "collect") {
-          const def = DIRECTIVES.find((x) => x.id === eng.directive!.defId)!;
-          (Object.keys(RES) as ResKey[]).forEach((k) => {
-            const need = (def.need[k] ?? 0) - eng.directive!.filled[k];
-            const q = Math.min(Math.floor(v.inv[k]), need);
-            if (q > 0) { eng.directive!.filled[k] += q; v.inv[k] -= q; }
-          });
-          if ((Object.keys(def.need) as ResKey[]).every((kk) => eng.directive!.filled[kk] >= def.need[kk])) {
-            eng.directive.phase = "building";
-            eng.directive.buildEndsAt = eng.clock + def.buildMin;
-            pushChat(eng, "systeme", `🏗️ Ressources réunies : ${def.id === "champ" ? "plantation" : "construction"} lancée (${def.buildMin / 60} h de jeu).`);
-          }
-          v.status = "Chantier alimenté (anonyme).";
-        } else if (mode === "perso") {
+        const mode = payload as "perso" | "clan";
+        if (mode === "perso") {
           if (invTotal(v.chest) >= CHEST_CAP) { v.status = "Coffre personnel plein !"; break; }
           (Object.keys(RES) as ResKey[]).forEach((k) => {
             const take = Math.min(Math.floor(v.inv[k]), Math.max(0, CHEST_CAP - invTotal(v.chest)));
@@ -1243,34 +1264,9 @@ function App() {
         eng.lastVillagerMsg = eng.clock;
         break;
       }
-      case "newDirective": {
-        const def = DIRECTIVES.find((d) => d.id === payload)!;
-        eng.directive = { defId: def.id, filled: { bois: 0, ble: 0, pierre: 0 }, phase: "collect", buildEndsAt: 0 };
-        pushChat(eng, "systeme", `📜 Nouvelle directive : ${def.label}`);
-        break;
-      }
-      case "fund": {
-        if (!eng.directive) break;
-        const def = DIRECTIVES.find((d) => d.id === eng.directive!.defId)!;
-        const k = payload as ResKey;
-        const need = def.need[k] - eng.directive.filled[k];
-        const q = Math.min(Math.floor(eng.clan[k]), need);
-        if (q > 0) {
-          eng.clan[k] -= q;
-          eng.directive.filled[k] += q;
-          if ((Object.keys(def.need) as ResKey[]).every((kk) => eng.directive!.filled[kk] >= def.need[kk])) {
-            eng.directive.phase = "building";
-            eng.directive.buildEndsAt = eng.clock + def.buildMin;
-            pushChat(eng, "systeme", `🏗️ Ressources réunies : ${def.id === "champ" ? "plantation" : "construction"} lancée (${def.buildMin / 60} h de jeu).`);
-          }
-        }
-        break;
-      }
-      case "cancelDirective": {
-        if (!eng.directive) break;
-        const def = DIRECTIVES.find((d) => d.id === eng.directive!.defId)!;
-        (Object.keys(def.need) as ResKey[]).forEach((k) => { eng.clan[k] += Math.floor(eng.directive!.filled[k]); });
-        eng.directive = null;
+      case "chooseBuild": {
+        setPendingBuild(payload as BuildingId);
+        setModal(null);
         break;
       }
       case "withdraw": {
@@ -1311,6 +1307,24 @@ function App() {
     const eng = engineRef.current;
     if (role === "maire") {
       const m = eng.mayor;
+      if (pendingBuild) {
+        const idx = eng.parcels.findIndex((p) => !p.built && dist(x, y, p.x, p.y) < 8);
+        if (idx < 0) {
+          m.status = "Aucune parcelle libre ici — visez les cadrillages en pointillés.";
+          return;
+        }
+        const def = BUILDINGS[pendingBuild];
+        const missing = (Object.keys(def.need) as ResKey[]).filter((k) => eng.clan[k] < def.need[k]);
+        if (missing.length > 0) {
+          m.status = `Il manque au coffre de clan : ${missing.map((k) => `${def.need[k] - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
+          return;
+        }
+        (Object.keys(def.need) as ResKey[]).forEach((k) => { eng.clan[k] -= def.need[k]; });
+        eng.directive = { bld: pendingBuild, parcel: idx, endsAt: eng.clock + def.buildMin };
+        setPendingBuild(null);
+        pushChat(eng, "systeme", `🏗️ Chantier lancé : ${def.label} (${def.buildMin / 60} h de jeu).`);
+        return;
+      }
       if (pendingPicto) {
         eng.pictos.push({ id: eng.nextId++, x, y, icon: pendingPicto, expiresAt: eng.clock + PICTO_TTL });
         setPendingPicto(null);
@@ -1340,7 +1354,7 @@ function App() {
 
 
 
-  const switchRole = (r: "villageois" | "maire") => { setRole(r); setModal(null); };
+  const switchRole = (r: "villageois" | "maire") => { setRole(r); setModal(null); setPendingBuild(null); setPendingPicto(null); };
 
   return (
     <div className="flex h-[100dvh] justify-center bg-black">
@@ -1349,7 +1363,7 @@ function App() {
         <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-black/50 px-3 py-2">
           <div className="min-w-0">
             <div className="truncate text-sm font-bold">⚔️ Ready or Not Medieval</div>
-            <div className="text-[10px] text-white/60">{clockLabel(e.clock)} · fin du jour 3 = victoire</div>
+            <div className="text-[10px] text-white/60">{clockLabel(e.clock)} · Pop. {2 + e.parcels.filter((p) => p.built === "maison").length * 5} · fin du jour 3 = victoire</div>
           </div>
           <select
             className="rounded-lg bg-white/10 px-2 py-1.5 text-[11px]"
@@ -1370,7 +1384,7 @@ function App() {
 
         {/* Carte */}
         <div className="relative min-h-0 flex-1">
-          <MapView e={e} role={role} onMapClick={onMapClick} />
+          <MapView e={e} role={role} onMapClick={onMapClick} pendingBuild={role === "maire" ? pendingBuild : null} />
           {e.waveState === "warned" && (
             <div className="absolute left-2 right-2 top-2 rounded-lg border border-red-500/60 bg-red-950/90 p-2 text-[11px] font-semibold text-red-200">
               ⚠️ Attaque de gobelins à 20h00 ! Préparez-vous.
@@ -1398,8 +1412,8 @@ function App() {
             </div>
           ) : (
             <div className="flex items-center justify-between px-1 py-1.5 text-[11px] text-white/60">
-              <span>{pendingPicto ? `Touchez la carte pour placer ${pendingPicto}` : "Touchez la carte pour déplacer le maire"}</span>
-              {pendingPicto && <button className="rounded bg-white/10 px-2 py-1 text-white/80" onClick={() => setPendingPicto(null)}>annuler</button>}
+              <span>{pendingBuild ? "Touchez une parcelle libre pour construire" : pendingPicto ? `Touchez la carte pour placer ${pendingPicto}` : "Touchez la carte pour déplacer le maire"}</span>
+              {(pendingPicto || pendingBuild) && <button className="rounded bg-white/10 px-2 py-1 text-white/80" onClick={() => { setPendingPicto(null); setPendingBuild(null); }}>annuler</button>}
             </div>
           )}
         </div>
@@ -1479,8 +1493,8 @@ function App() {
           </Modal>
         )}
         {modal === "ordres" && (
-          <Modal title="📜 Directive en cours" onClose={() => setModal(null)}>
-            <DirectiveCard e={e} act={act} />
+          <Modal title="📜 Ordres du maire : constructions" onClose={() => setModal(null)}>
+            <BuildCard e={e} act={act} pendingBuild={pendingBuild} cancelBuild={() => setPendingBuild(null)} />
           </Modal>
         )}
         {modal === "coffre" && (
@@ -1504,11 +1518,11 @@ function App() {
                 <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous.</li>
                 <li>🧭 <b>Exploration case par case</b> : on ne se déplace qu'à travers les zones découvertes, plus une seule case de frontière par clic. Traverser l'inconnu est impossible ; chaque nouvelle case coûte un vrai voyage.</li>
                 <li>📱 <b>Interface</b> : des boutons en bas ouvrent des fenêtres (sac, mairie, ordres, coffre, chat) — tout tient sur l'écran, sans défilement.</li>
-                <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel, coffre de clan (anonyme) ou chantier (anonyme).</li>
-                <li>🌱 <b>Le champ</b> n'existe pas au début : c'est une directive du maire, plantée près de la mairie (les semences sont dans le coffre de clan).</li>
+                <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel ou coffre de clan (anonyme, réservé aux constructions du maire).</li>
+                <li>🏗️ <b>Parcelles constructibles</b> : autour de la mairie, des parcelles en pointillés attendent les bâtiments. Le maire choisit une construction dans 📜 Ordres (payée avec le coffre de clan), puis touche une parcelle : champ de blé, atelier de bûcheron, maisons qui font grossir le village (Pop.).</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
                 <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
-                <li>🟡 <b>Maire</b> : toute la carte, une directive, le coffre de clan, des pictogrammes visibles de tous, le chat public. Il peut aussi marcher jusqu'à un autel...</li>
+                <li>🟡 <b>Maire</b> : toute la carte, les constructions sur parcelles, le coffre de clan, des pictogrammes visibles de tous, le chat public. Il peut aussi marcher jusqu'à un autel...</li>
                 <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. La horde descend de la montagne le jour 2 à 20h00. Si le maire meurt, tout le monde perd.</li>
               </ul>
               <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
