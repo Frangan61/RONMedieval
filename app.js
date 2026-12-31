@@ -134,6 +134,7 @@ const CRAFTS: Record<CraftRecipe, { label: string; cost: Partial<Record<ResKey, 
 type Task =
   | { kind: "idle" }
   | { kind: "goto"; x: number; y: number; label: string }
+  | { kind: "gotoPath"; pts: { x: number; y: number }[]; label: string }
   | { kind: "gather"; nodeId: string }
   | { kind: "rest" }
   | { kind: "craft"; recipe: CraftRecipe; endsAt: number }
@@ -241,6 +242,7 @@ function taskLabel(t: Task, e: Engine): string {
   switch (t.kind) {
     case "idle": return "Inactif";
     case "goto": return `En route : ${t.label}`;
+    case "gotoPath": return `En route : ${t.label}`;
     case "gather": {
       const n = e.nodes.find((n) => n.id === t.nodeId);
       return n ? `Récolte : ${n.label}` : "Récolte";
@@ -366,6 +368,21 @@ function stepVillager(e: Engine, dtMin: number) {
     return;
   }
 
+  if (t.kind === "gotoPath") {
+    const wp = t.pts[0];
+    if (!wp) { v.task = { kind: "idle" }; v.status = "Arrivé."; return; }
+    const arrived = moveToward(v, wp.x, wp.y, dtMin);
+    v.energy = Math.max(0, v.energy - (ENERGY_TRAVEL / 60) * dtMin);
+    if (arrived) {
+      const rest = t.pts.slice(1);
+      if (rest.length === 0) { v.task = { kind: "idle" }; v.status = "Arrivé."; }
+      else v.task = { kind: "gotoPath", pts: rest, label: t.label };
+    } else {
+      v.status = `En route : ${t.label}`;
+    }
+    return;
+  }
+
   let tx = 0, ty = 0, label = "";
   if (t.kind === "goto") { tx = t.x; ty = t.y; label = t.label; }
   if (t.kind === "gather") {
@@ -446,19 +463,48 @@ function stepVillager(e: Engine, dtMin: number) {
 
 const STICKY = ["Inventaire", "Épuisé", "épuisé", "Ressources", "Conversion", "Prêt", "Chantier", "Déposé", "Coffre", "Trop loin"];
 
-// Exploration progressive : on ne peut viser qu'une case (10 unités) au-delà
-// de la zone déjà découverte. Impossible de traverser l'inconnu en deux clics.
-function isReachable(revealed: Set<string>, x: number, y: number): boolean {
-  for (const key of revealed) {
-    const ci = key.indexOf(",");
-    const i = Number(key.slice(0, ci));
-    const j = Number(key.slice(ci + 1));
-    const cx = i * 10 + 5, cy = j * 10 + 5;
-    const dx = Math.max(0, Math.abs(x - cx) - 5);
-    const dy = Math.max(0, Math.abs(y - cy) - 5);
-    if (Math.hypot(dx, dy) <= 10) return true;
+// Exploration progressive : on ne se déplace qu'à travers les cases connues,
+// plus AU PLUS une case de frontière au-delà. Un clic loin dans l'inconnu est
+// refusé ; chaque clic n'étend le monde connu que d'une seule case.
+const GRID = 16;
+const tileKeyI = (i: number, j: number) => `${i},${j}`;
+const inGrid = (i: number, j: number) => i >= 0 && i < GRID && j >= 0 && j < GRID;
+
+function findPath(revealed: Set<string>, sx: number, sy: number, tx: number, ty: number): { x: number; y: number }[] | null {
+  const si = Math.floor(sx / 10), sj = Math.floor(sy / 10);
+  const gi = Math.floor(tx / 10), gj = Math.floor(ty / 10);
+  const knownOrFrontier = (i: number, j: number) =>
+    revealed.has(tileKeyI(i, j)) ||
+    revealed.has(tileKeyI(i - 1, j)) || revealed.has(tileKeyI(i + 1, j)) ||
+    revealed.has(tileKeyI(i, j - 1)) || revealed.has(tileKeyI(i, j + 1));
+  if (!inGrid(gi, gj) || !knownOrFrontier(gi, gj)) return null;
+  const prev = new Map<string, string>();
+  const startKey = tileKeyI(si, sj);
+  const seen = new Set([startKey]);
+  const queue: [number, number][] = [[si, sj]];
+  while (queue.length) {
+    const [i, j] = queue.shift()!;
+    if (i === gi && j === gj) {
+      const path: { x: number; y: number }[] = [];
+      let k: string | undefined = tileKeyI(i, j);
+      while (k) {
+        const ci = k.indexOf(",");
+        const a = Number(k.slice(0, ci)), b = Number(k.slice(ci + 1));
+        path.push({ x: a * 10 + 5, y: b * 10 + 5 });
+        k = prev.get(k);
+      }
+      return path.reverse();
+    }
+    for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const ni = i + d[0], nj = j + d[1];
+      const nk = tileKeyI(ni, nj);
+      if (seen.has(nk) || !inGrid(ni, nj) || !knownOrFrontier(ni, nj)) continue;
+      seen.add(nk);
+      prev.set(nk, tileKeyI(i, j));
+      queue.push([ni, nj]);
+    }
   }
-  return false;
+  return null;
 }
 const isSticky = (s: string) => STICKY.some((p) => s.startsWith(p));
 
@@ -1209,15 +1255,20 @@ function App() {
     } else {
       const v = eng.villager;
       if (v.hp <= 0) return;
-      if (!isReachable(eng.revealed, x, y)) {
-        v.status = "Trop loin : zone inconnue. Explorez case par case.";
-        return;
-      }
       const g = eng.goblins.find((g) => dist(x, y, g.x, g.y) < 4);
       if (g) { v.task = { kind: "fight", goblinId: g.id }; return; }
       const n = eng.nodes.find((n) => dist(x, y, n.x, n.y) < 3.5 && eng.revealed.has(tileKey(n.x, n.y)));
-      if (n) { v.task = { kind: "goto", x: n.x, y: n.y, label: n.label }; return; }
-      v.task = { kind: "goto", x, y, label: "exploration" };
+      const target = n ? { x: n.x, y: n.y } : { x, y };
+      const label = n ? n.label : "exploration";
+      const path = findPath(eng.revealed, v.x, v.y, target.x, target.y);
+      if (!path) {
+        v.status = "Trop loin : zone inconnue. Explorez case par case.";
+        return;
+      }
+      const pts = path.length > 1 ? path.slice(1) : [];
+      if (pts.length > 0) pts[pts.length - 1] = target;
+      v.task = pts.length > 0 ? { kind: "gotoPath", pts, label } : { kind: "idle" };
+      if (pts.length === 0) v.status = "Vous êtes déjà ici.";
     }
   };
 
@@ -1320,7 +1371,7 @@ function App() {
               <ul className="mt-3 space-y-2 text-sm text-white/75">
                 <li>🗺️ <b>Un vrai terrain</b> : des forêts faites de dizaines d'arbres, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer. Tout s'épuise arbre par arbre (seul le blé repousse).</li>
                 <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous.</li>
-                <li>🧭 <b>Exploration case par case</b> : on ne peut viser qu'une case au-delà de sa zone découverte. Impossible de traverser l'inconnu en deux clics.</li>
+                <li>🧭 <b>Exploration case par case</b> : on ne se déplace qu'à travers les zones découvertes, plus une seule case de frontière par clic. Traverser l'inconnu est impossible ; chaque nouvelle case coûte un vrai voyage.</li>
                 <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel, coffre de clan (anonyme) ou chantier (anonyme).</li>
                 <li>🌱 <b>Le champ</b> n'existe pas au début : c'est une directive du maire, plantée près de la mairie (les semences sont dans le coffre de clan).</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
@@ -1328,17 +1379,3 @@ function App() {
                 <li>🟡 <b>Maire</b> : toute la carte, une directive, le coffre de clan, des pictogrammes visibles de tous, le chat public. Il peut aussi marcher jusqu'à un autel...</li>
                 <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. La horde descend de la montagne le jour 2 à 20h00. Si le maire meurt, tout le monde perd.</li>
               </ul>
-              <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
-                Commencer
-              </button>
-            </div>
-          </div>
-        )}
-
-        {e.endState && <EndScreen e={e} onReset={() => { engineRef.current = newEngine(); setStarted(false); }} />}
-      </div>
-    </div>
-  );
-}
-
-ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
