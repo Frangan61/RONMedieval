@@ -31,6 +31,8 @@ jobs:
         run: node icons/gen-icons.js
       - name: Configurer Pages
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
       - name: Publier le site
         uses: actions/upload-pages-artifact@v3
         with:
