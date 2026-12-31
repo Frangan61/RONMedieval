@@ -19,11 +19,23 @@
   <script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
   <style>
     html, body { margin: 0; padding: 0; background: #000; overscroll-behavior: none; }
-    #boot { color: #9ca3af; font-family: system-ui, sans-serif; text-align: center; padding-top: 40vh; }
+    #boot { color: #9ca3af; font-family: system-ui, sans-serif; text-align: center; padding: 40vh 16px 0; white-space: pre-wrap; }
   </style>
 </head>
 <body>
-  <div id="root"><div id="boot">Chargement du village…</div></div>
+  <div id="root"><div id="boot">Chargement du village… (v5)</div></div>
+  <script>
+    // Diagnostics : si quelque chose casse, on l'affiche à l'écran au lieu d'une page figée.
+    window.addEventListener("error", function (ev) {
+      var b = document.getElementById("boot");
+      if (b) b.textContent = "Erreur : " + (ev.message || "inconnue")
+        + (ev.filename ? "\n" + ev.filename + " ligne " + ev.lineno : "");
+    });
+    window.addEventListener("unhandledrejection", function (ev) {
+      var b = document.getElementById("boot");
+      if (b) b.textContent = "Erreur (promesse) : " + (ev.reason && (ev.reason.message || ev.reason) || "inconnue");
+    });
+  </script>
   <script>
     // Le code du jeu est en TSX (TypeScript + JSX) : on enregistre un preset
     // Babel qui accepte les deux, puis on transpile dans le navigateur.
