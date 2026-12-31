@@ -117,6 +117,42 @@ const WALL_ARCS = [
   arcPath(180 + GATE_HALF_DEG, 270 - GATE_HALF_DEG), // nord-ouest, entre les portes O et N
 ];
 
+// 4 tronçons de muraille DISTINCTS (nord-est, sud-est, sud-ouest, nord-ouest),
+// chacun constructible, réparable et améliorable séparément. Les portes
+// (N, E, S, O) sont les seuls passages pour les habitants ; la horde peut
+// aussi casser un tronçon pour entrer.
+type WallSegId = "NE" | "SE" | "SO" | "NO";
+const WALL_SEGS: { id: WallSegId; name: string; icon: string; mid: number }[] = [
+  { id: "NE", name: "Nord-Est", icon: "↗️", mid: -45 },
+  { id: "SE", name: "Sud-Est", icon: "↘️", mid: 45 },
+  { id: "SO", name: "Sud-Ouest", icon: "↙️", mid: 135 },
+  { id: "NO", name: "Nord-Ouest", icon: "↖️", mid: -135 },
+];
+const WALL_ARC_INDEX: Record<WallSegId, number> = { NE: 0, SE: 1, SO: 2, NO: 3 };
+const WALL_MAX_HP = [150, 300];  // points de structure par niveau de tronçon
+const WALL_UPG_NEED: Partial<Record<ResKey, number>> = { pierre: 120, bois: 30 }; // renfort niveau 2
+const WALL_UPG_MIN = 180;        // durée du renfort (minutes de jeu)
+const GOB_WALL_DPS = 2;          // dégâts d'un gobelin sur un tronçon, par minute de jeu
+const GATE_DEGS = [-90, 0, 90, 180]; // portes N, E, S, O
+function wallSegOfAngle(deg: number): WallSegId {
+  if (deg >= -90 && deg < 0) return "NE";
+  if (deg >= 0 && deg < 90) return "SE";
+  if (deg >= 90) return "SO";
+  return "NO";
+}
+function atGate(deg: number): boolean {
+  return GATE_DEGS.some((g) => {
+    let d = Math.abs(deg - g) % 360;
+    if (d > 180) d = 360 - d;
+    return d < GATE_HALF_DEG;
+  });
+}
+function gatePoint(deg: number): { x: number; y: number } {
+  const D = Math.PI / 180;
+  return { x: TOWN.x + VILLAGE_R * Math.cos(deg * D), y: TOWN.y + VILLAGE_R * Math.sin(deg * D) };
+}
+function wallSegLabel(id: WallSegId): string { return WALL_SEGS.find((s) => s.id === id)?.name ?? id; }
+
 // Terrain : montagne (nord-est) et rivière (traverse le sud)
 // Formes du terrain (servent à classifier les cases : voir TERRAIN plus bas).
 // Montagne : polygone nord-est. Rivière : 3 courbes de Bézier traversant le sud.
@@ -139,7 +175,8 @@ const CHAT_COOLDOWN = 60;
 const REVEAL_RADIUS = 13;
 const LOCAL_SIGHT = 20; // on ne voit les gisements et autels qu'autour de son personnage (aucune icône sur la carte)
 
-type BuildingId = "champ" | "atelier1" | "atelier2" | "maison" | "taverne1" | "taverne2" | "forge" | "muraille";
+type BuildingId = "champ" | "atelier1" | "atelier2" | "maison" | "taverne1" | "taverne2" | "forge"
+  | "murailleNE" | "murailleSE" | "murailleSO" | "murailleNO";
 
 const BUILDINGS: Record<BuildingId, { label: string; icon: string; need: Record<string, number>; buildMin: number; gain: string }> = {
   champ: { label: "Champ de blé", icon: "🌾", need: { bois: 60, ble: 20 }, buildMin: 240, gain: "Nourriture renouvelable (20 blé = semences)" },
@@ -148,7 +185,10 @@ const BUILDINGS: Record<BuildingId, { label: string; icon: string; need: Record<
   maison: { label: "Maison", icon: "🏠", need: { bois: 30, pierre: 10 }, buildMin: 90, gain: "+5 habitants : le village grandit" },
   taverne1: { label: "Taverne (niv. 1)", icon: "🍺", need: { bois: 80, pierre: 30 }, buildMin: 180, gain: "Repos à la taverne : ~2× plus d'énergie qu'à la mairie" },
   taverne2: { label: "Taverne (niv. 2)", icon: "🍺", need: { bois: 160, pierre: 80 }, buildMin: 240, gain: "Repos à la taverne : ~4× plus d'énergie qu'à la mairie" },
-  muraille: { label: "Muraille du village", icon: "🧱", need: { pierre: 300, bois: 60 }, buildMin: 480, gain: "Fait le tour du village avec 4 portes (N, E, S, O) : la horde ralentit pour les contourner" },
+  murailleNE: { label: "Muraille Nord-Est", icon: "🧱", need: { pierre: 80, bois: 15 }, buildMin: 120, gain: "Bloque le passage : on ne traverse que par les portes (N, E, S, O). Les gobelins peuvent casser le tronçon ; le maire le répare ou le renforce" },
+  murailleSE: { label: "Muraille Sud-Est", icon: "🧱", need: { pierre: 80, bois: 15 }, buildMin: 120, gain: "Bloque le passage : on ne traverse que par les portes (N, E, S, O). Les gobelins peuvent casser le tronçon ; le maire le répare ou le renforce" },
+  murailleSO: { label: "Muraille Sud-Ouest", icon: "🧱", need: { pierre: 80, bois: 15 }, buildMin: 120, gain: "Bloque le passage : on ne traverse que par les portes (N, E, S, O). Les gobelins peuvent casser le tronçon ; le maire le répare ou le renforce" },
+  murailleNO: { label: "Muraille Nord-Ouest", icon: "🧱", need: { pierre: 80, bois: 15 }, buildMin: 120, gain: "Bloque le passage : on ne traverse que par les portes (N, E, S, O). Les gobelins peuvent casser le tronçon ; le maire le répare ou le renforce" },
   forge: { label: "Forge", icon: "🔨", need: { bois: 60, pierre: 80 }, buildMin: 180, gain: "Permet de forger : le maire y débloque ensuite les recettes, une par une" },
 };
 
@@ -205,8 +245,8 @@ type Engine = {
   clan: Inv;
   atelierLevel: number;
   taverneLevel: number;
-  directive: null | { bld: BuildingId; x: number; y: number; endsAt: number };
-  builds: { bld: BuildingId; x: number; y: number }[];
+  directive: null | { bld: BuildingId; x: number; y: number; endsAt: number; upg?: boolean };
+  builds: { bld: BuildingId; x: number; y: number; hp?: number; lvl?: number }[];
   plan: BuildingId[];
   order: null | { text: string; at: number };
   unlocked: CraftRecipe[];
@@ -264,7 +304,7 @@ function newEngine(): Engine {
     pictos: [],
     chat: [{
       id: 1, from: "systeme", at: 8 * 60,
-      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir une muraille à 4 portes, et débloque les recettes de forge une par une. La horde attaquera le jour 2 à 20h00.",
+      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare), et débloque les recettes de forge une par une. La horde attaquera le jour 2 à 20h00.",
     }],
     lastVillagerMsg: -9999,
     goblins: [],
@@ -387,6 +427,43 @@ function moveToward(pos: { x: number; y: number }, tx: number, ty: number, dtMin
   return false;
 }
 
+// Franchissement de la muraille : renvoie le point où le segment traverse un
+// tronçon INTACT (hors portes), ou null si le passage est libre.
+function wallCrossPoint(e: Engine, ax: number, ay: number, bx: number, by: number): { x: number; y: number; seg: WallSegId } | null {
+  const d = dist(ax, ay, bx, by);
+  if (d < 0.5) return null;
+  const steps = Math.max(2, Math.ceil(d / 1.5));
+  let prevR = dist(ax, ay, TOWN.x, TOWN.y) - VILLAGE_R;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const px = ax + (bx - ax) * t, py = ay + (by - ay) * t;
+    const r = dist(px, py, TOWN.x, TOWN.y) - VILLAGE_R;
+    if ((prevR < 0 && r >= 0) || (prevR > 0 && r <= 0)) {
+      const ang = (Math.atan2(py - TOWN.y, px - TOWN.x) * 180) / Math.PI;
+      if (!atGate(ang)) {
+        const seg = wallSegOfAngle(ang);
+        const b = e.builds.find((x) => x.bld === `muraille${seg}`);
+        if (b && (b.hp ?? WALL_MAX_HP[(b.lvl ?? 1) - 1]) > 0) return { x: px, y: py, seg };
+      }
+    }
+    prevR = r;
+  }
+  return null;
+}
+
+// Les habitants ne peuvent pas traverser la muraille : si la ligne droite
+// est barrée par un tronçon, ils passent par la porte la plus pratique.
+function steerAroundWall(e: Engine, pos: { x: number; y: number }, tx: number, ty: number): { x: number; y: number } {
+  if (!wallCrossPoint(e, pos.x, pos.y, tx, ty)) return { x: tx, y: ty };
+  let best = gatePoint(0), bestCost = Infinity;
+  for (const gd of GATE_DEGS) {
+    const gp = gatePoint(gd);
+    const cost = dist(pos.x, pos.y, gp.x, gp.y) + dist(gp.x, gp.y, tx, ty);
+    if (cost < bestCost) { bestCost = cost; best = gp; }
+  }
+  return best;
+}
+
 function stepVillager(e: Engine, dtMin: number) {
   const v = e.villager;
   const t = v.task;
@@ -405,7 +482,8 @@ function stepVillager(e: Engine, dtMin: number) {
     const tx = tavern ? tavern.x : TOWN.x;
     const ty = tavern ? tavern.y : TOWN.y;
     if (dist(v.x, v.y, tx, ty) > 4) {
-      moveToward(v, tx, ty, dtMin);
+      const wp = steerAroundWall(e, v, tx, ty);
+      moveToward(v, wp.x, wp.y, dtMin);
       v.energy = Math.max(0, v.energy - (ENERGY_TRAVEL / 60) * dtMin);
       v.status = tavern ? "En route vers la taverne pour se reposer..." : "Retour à la mairie...";
     } else {
@@ -462,7 +540,9 @@ function stepVillager(e: Engine, dtMin: number) {
 
   const needMove = t.kind !== "gather" || dist(v.x, v.y, tx, ty) > 4;
   if (needMove) {
-    const arrived = moveToward(v, tx, ty, dt);
+    const wp = steerAroundWall(e, v, tx, ty);
+    const detour = wp.x !== tx || wp.y !== ty; // passage forcé par une porte
+    const arrived = moveToward(v, wp.x, wp.y, dt);
     v.energy = Math.max(0, v.energy - (ENERGY_TRAVEL / 60) * dtMin);
 
     if (t.kind === "fight") {
@@ -485,7 +565,7 @@ function stepVillager(e: Engine, dtMin: number) {
         return;
       }
     }
-    if (!arrived) { v.status = `En route : ${label}`; return; }
+    if (!arrived || detour) { v.status = `En route : ${label}`; return; }
     if (t.kind === "goto" || t.kind === "fight") { v.task = { kind: "idle" }; v.status = "Arrivé."; return; }
   }
 
@@ -580,7 +660,7 @@ const TERRAIN_FILL: Record<Terrain, [string, string]> = {
   riviere: ["#2f5a8f", "#12160f"],
 };
 
-function findPath(revealed: Set<string>, sx: number, sy: number, tx: number, ty: number): { x: number; y: number }[] | null {
+function findPath(e: Engine, revealed: Set<string>, sx: number, sy: number, tx: number, ty: number): { x: number; y: number }[] | null {
   const si = Math.floor(sx / 10), sj = Math.floor(sy / 10);
   const gi = Math.floor(tx / 10), gj = Math.floor(ty / 10);
   const knownOrFrontier = (i: number, j: number) =>
@@ -609,6 +689,7 @@ function findPath(revealed: Set<string>, sx: number, sy: number, tx: number, ty:
       const ni = i + d[0], nj = j + d[1];
       const nk = tileKeyI(ni, nj);
       if (seen.has(nk) || !inGrid(ni, nj) || !knownOrFrontier(ni, nj)) continue;
+      if (wallCrossPoint(e, i * 10 + 5, j * 10 + 5, ni * 10 + 5, nj * 10 + 5)) continue; // la muraille bloque (sauf portes)
       seen.add(nk);
       prev.set(nk, tileKeyI(i, j));
       queue.push([ni, nj]);
@@ -622,19 +703,23 @@ const isSticky = (s: string) => STICKY.some((p) => s.startsWith(p));
 // centre de case, ce qui donne des trajets en zigzag. On saute donc tous les
 // points intermédiaires qu'un segment droit peut traverser en restant dans les
 // cases connues, et on vise le point exact du clic.
-function lineClear(revealed: Set<string>, ax: number, ay: number, bx: number, by: number, endSlack: number): boolean {
+function lineClear(e: Engine, revealed: Set<string>, ax: number, ay: number, bx: number, by: number, endSlack: number): boolean {
   const d = dist(ax, ay, bx, by);
   if (d <= 0.5) return true;
   const steps = Math.max(2, Math.ceil(d / 2));
+  let px = ax, py = ay;
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
+    const cx2 = ax + (bx - ax) * t, cy2 = ay + (by - ay) * t;
     if (d - t * d <= endSlack) return true; // la fin du segment peut déborder d'une case (clic en frontière)
-    if (!revealed.has(tileKey(ax + (bx - ax) * t, ay + (by - ay) * t))) return false;
+    if (!revealed.has(tileKey(cx2, cy2))) return false;
+    if (wallCrossPoint(e, px, py, cx2, cy2)) return false; // la muraille bloque (sauf portes)
+    px = cx2; py = cy2;
   }
   return true;
 }
 
-function smoothPath(revealed: Set<string>, sx: number, sy: number, target: { x: number; y: number }, path: { x: number; y: number }[]): { x: number; y: number }[] {
+function smoothPath(e: Engine, revealed: Set<string>, sx: number, sy: number, target: { x: number; y: number }, path: { x: number; y: number }[]): { x: number; y: number }[] {
   const pts = path.slice(1).map((p) => ({ x: p.x, y: p.y }));
   pts.push({ x: target.x, y: target.y });
   const last = pts.length - 1;
@@ -643,7 +728,7 @@ function smoothPath(revealed: Set<string>, sx: number, sy: number, target: { x: 
   while (i < last) {
     let next = i;
     for (let j = last; j > i; j--) {
-      if (lineClear(revealed, cx, cy, pts[j].x, pts[j].y, j === last ? 11 : 0)) { next = j; break; }
+      if (lineClear(e, revealed, cx, cy, pts[j].x, pts[j].y, j === last ? 11 : 0)) { next = j; break; }
     }
     out.push(pts[next]);
     cx = pts[next].x; cy = pts[next].y;
@@ -688,9 +773,16 @@ function stepMayor(e: Engine, dtMin: number) {
       if (i >= 0) e.builds[i] = b; else e.builds.push(b);
       e.taverneLevel = 2;
       pushLog(e, `🍺 ${def.label} ouverte ! ${def.gain}.`);
-    } else if (b.bld === "muraille") {
-      e.builds.push(b);
-      pushLog(e, "🧱 La muraille fait le tour du village : 4 portes, la horde ralentit !");
+    } else if (b.bld.startsWith("muraille")) {
+      const segId = b.bld.slice("muraille".length) as WallSegId;
+      if (e.directive.upg) {
+        const i = e.builds.findIndex((x) => x.bld === b.bld);
+        if (i >= 0) e.builds[i] = { bld: b.bld, x: b.x, y: b.y, hp: WALL_MAX_HP[1], lvl: 2 };
+        pushLog(e, `🧱 Muraille ${wallSegLabel(segId)} renforcée (niv. 2) : 300 points de structure !`);
+      } else {
+        e.builds.push({ bld: b.bld, x: b.x, y: b.y, hp: WALL_MAX_HP[0], lvl: 1 });
+        pushLog(e, `🧱 Muraille ${wallSegLabel(segId)} achevée : passage impossible, sauf par les portes.`);
+      }
     } else if (b.bld === "forge") {
       e.builds.push(b);
       pushLog(e, "🔨 La forge est construite ! Cliquez la Forge sur la carte pour débloquer les recettes.");
@@ -704,16 +796,31 @@ function stepMayor(e: Engine, dtMin: number) {
 
 function stepGoblins(e: Engine, dtMin: number) {
   const v = e.villager;
-  // Muraille construite : la horde doit contourner pour trouver les 4 portes, elle avance deux fois moins vite.
-  const wall = e.builds.some((b) => b.bld === "muraille");
-  const gSpeed = wall ? SPEED_WALK * 0.5 : SPEED_WALK;
   for (const g of e.goblins) {
     if (v.hp > 0 && dist(g.x, g.y, v.x, v.y) < 5) {
       v.hp -= (6 / 60) * dtMin;
       continue;
     }
     if (dist(g.x, g.y, TOWN.x, TOWN.y) > 4) {
-      moveToward(g, TOWN.x, TOWN.y, dtMin, gSpeed);
+      // La muraille bloque la horde : les gobelins vont au tronçon qui barre
+      // leur route et le cassent (sauf s'ils arrivent par une porte).
+      const cross = wallCrossPoint(e, g.x, g.y, TOWN.x, TOWN.y);
+      if (cross && dist(g.x, g.y, cross.x, cross.y) > 3.5) {
+        moveToward(g, cross.x, cross.y, dtMin, SPEED_WALK);
+      } else if (cross) {
+        const b = e.builds.find((x) => x.bld === `muraille${cross.seg}`);
+        if (b) {
+          b.hp = (b.hp ?? WALL_MAX_HP[(b.lvl ?? 1) - 1]) - GOB_WALL_DPS * dtMin;
+          if (b.hp <= 0) {
+            b.hp = 0;
+            pushLog(e, `💥 Brèche ! Les gobelins ont détruit la muraille ${wallSegLabel(cross.seg)}. Le maire peut la réparer.`);
+          }
+        } else {
+          moveToward(g, TOWN.x, TOWN.y, dtMin, SPEED_WALK);
+        }
+      } else {
+        moveToward(g, TOWN.x, TOWN.y, dtMin, SPEED_WALK);
+      }
     } else {
       e.mayor.hp -= (12 / 60) * dtMin;
       e.mayor.status = "⚠️ Sous attaque à la mairie !";
@@ -903,20 +1010,32 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         <circle cx={TOWN.x} cy={TOWN.y} r={VILLAGE_R} fill="none" stroke="#e8d9a0" strokeWidth={0.35} strokeDasharray="2 2.4" opacity={0.4} />
       </g>
 
-      {/* Muraille : cercle de pierre avec 4 portes (nord, est, sud, ouest) */}
-      {e.builds.some((b) => b.bld === "muraille") && (
-        <g opacity={full || e.revealed.has(tileKey(TOWN.x, TOWN.y)) ? 1 : 0}>
-          {WALL_ARCS.map((d, i) => (
-            <path key={`w${i}`} d={d} fill="none" stroke="#8b9098" strokeWidth={2.2} strokeLinecap="round" />
-          ))}
-          {[0, 90, 180, 270].map((deg) => {
-            const D = Math.PI / 180;
-            const gx = TOWN.x + VILLAGE_R * Math.cos(deg * D);
-            const gy = TOWN.y + VILLAGE_R * Math.sin(deg * D);
-            return <text key={`g${deg}`} x={gx} y={gy + 1.6} textAnchor="middle" fontSize={3.4} fill="#e8d9a0">▤</text>;
-          })}
-        </g>
-      )}
+      {/* Muraille : 4 tronçons distincts (NE, SE, SO, NO), portes N, E, S, O */}
+      {WALL_SEGS.map((seg) => {
+        const b = e.builds.find((x) => x.bld === `muraille${seg.id}`);
+        if (!b) return null;
+        const maxHp = WALL_MAX_HP[(b.lvl ?? 1) - 1];
+        const hp = b.hp ?? maxHp;
+        const dead = hp <= 0;
+        const D = Math.PI / 180;
+        const mx = TOWN.x + VILLAGE_R * Math.cos(seg.mid * D), my = TOWN.y + VILLAGE_R * Math.sin(seg.mid * D);
+        const col = dead ? "#565b63" : hp / maxHp < 0.5 ? "#c08a40" : "#8b9098";
+        return (
+          <g key={`wall${seg.id}`} opacity={full || e.revealed.has(tileKey(TOWN.x, TOWN.y)) ? 1 : 0}>
+            <path d={WALL_ARCS[WALL_ARC_INDEX[seg.id]]} fill="none" stroke={col}
+              strokeWidth={b.lvl === 2 ? 3 : 2.2} strokeLinecap="round"
+              strokeDasharray={dead ? "2 2" : undefined} opacity={dead ? 0.45 : 1} />
+            <text x={mx} y={my - 0.6} textAnchor="middle" fontSize={3.6}>{dead ? "💥" : "🧱"}</text>
+            <text x={mx} y={my + 4.2} textAnchor="middle" fontSize={3} fill={dead ? "#e8a0a0" : "#cfd4da"}>{seg.id}{b.lvl === 2 ? " ·2" : ""}</text>
+          </g>
+        );
+      })}
+      {[0, 90, 180, 270].map((deg) => {
+        const D = Math.PI / 180;
+        const gx = TOWN.x + VILLAGE_R * Math.cos(deg * D);
+        const gy = TOWN.y + VILLAGE_R * Math.sin(deg * D);
+        return <text key={`g${deg}`} x={gx} y={gy + 1.6} textAnchor="middle" fontSize={3.4} fill="#e8d9a0">▤</text>;
+      })}
 
       {/* Chantier en cours : cadrillage en pointillés avec avancement (visible comme un bâtiment) */}
       {e.directive && (() => {
@@ -938,6 +1057,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
       {e.builds.map((b, idx) => {
         const vis = !!full || e.revealed.has(tileKey(b.x, b.y));
         if (!vis) return null;
+        if (b.bld.startsWith("muraille")) return null; // tronçons dessinés à part (plus haut)
         if (b.bld === "champ") {
           return (
             <g key={`b${idx}`}>
@@ -1140,8 +1260,14 @@ function VillagerBuildingCard({ e }: { e: Engine }) {
     })()
     : b.bld === "maison"
       ? ` Population du village : ${2 + e.builds.filter((x) => x.bld === "maison").length * 5}.`
-      : b.bld === "muraille"
-        ? " La horde avance deux fois moins vite pour trouver les 4 portes."
+      : b.bld.startsWith("muraille")
+        ? (() => {
+          const maxHp = WALL_MAX_HP[(b.lvl ?? 1) - 1];
+          const hp = Math.max(0, Math.round(b.hp ?? maxHp));
+          return hp <= 0
+            ? " ⚠️ Ce tronçon est DÉTRUIT : brèche dans la défense, le maire doit le réparer."
+            : ` Structure du tronçon : ${hp}/${maxHp}${b.lvl === 2 ? " (niv. 2)" : ""}. Les gobelins doivent le casser ou passer par les portes.`;
+        })()
         : b.bld === "atelier2" || b.bld === "atelier1"
           ? ` Bonus actuel : +${e.atelierLevel === 1 ? 25 : 55} % de récolte de bois.`
           : "";
@@ -1207,7 +1333,7 @@ function MayorStatusCard({ e }: { e: Engine }) {
       <Bar label="Vie du maire (sa mort = fin de partie)" value={m.hp} max={250} color="#f0c040" />
       <div className="mt-2 text-xs text-white/80">{m.status}</div>
       <div className="mt-1 text-xs font-semibold text-fuchsia-300">Salaire accumulé (bloqué) : {m.premiumLocked.toFixed(2)} 💎</div>
-      <div className="mt-1 text-[11px] text-white/50">Le maire reste à la mairie : il dirige, construit librement autour du village (📜 Ordres, coffre de clan) et peut bâtir la muraille à 4 portes. Il marque ses découvertes (et celles du villageois) avec des pictogrammes depuis l'onglet 🗺️ Carte.</div>
+      <div className="mt-1 text-[11px] text-white/50">Le maire reste à la mairie : il dirige, construit librement autour du village (📜 Ordres, coffre de clan) et peut bâtir la muraille en 4 tronçons (NE, SE, SO, NO) : cliquez un tronçon sur la carte pour le réparer ou le renforcer. Il marque ses découvertes (et celles du villageois) avec des pictogrammes depuis l'onglet 🗺️ Carte.</div>
     </Card>
   );
 }
@@ -1230,8 +1356,8 @@ function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: 
       <Card title="Placement du bâtiment" tone="amber">
         <div className="text-xs">Touchez la carte pour placer : <b>{def.label}</b>.</div>
         <div className="mt-1 text-[11px] text-white/60">
-          {pendingBuild === "muraille"
-            ? "La muraille fait automatiquement le tour du village (cercle en pointillés) avec ses 4 portes : touchez n'importe où pour la lancer."
+          {pendingBuild.startsWith("muraille")
+            ? "Ce tronçon de muraille se dresse tout seul sur son arc (entre deux portes) : touchez n'importe où pour lancer le chantier."
             : inside
               ? "Ce bâtiment doit être dans l'enceinte du village : à l'intérieur du cercle en pointillés autour de la mairie."
               : "Ce bâtiment peut être placé même en dehors du village (pensez à le mettre près des forêts pour l'atelier)."}
@@ -1245,7 +1371,7 @@ function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: 
       : id === "atelier2" ? e.atelierLevel === 1
         : id === "taverne1" ? e.taverneLevel === 0
           : id === "taverne2" ? e.taverneLevel === 1
-            : id === "muraille" ? !e.builds.some((b) => b.bld === "muraille")
+            : id.startsWith("muraille") ? !e.builds.some((b) => b.bld === id)
               : true
   );
   return (
@@ -1273,7 +1399,7 @@ function buildableIds(e: Engine): BuildingId[] {
       : id === "atelier2" ? e.atelierLevel === 1
         : id === "taverne1" ? e.taverneLevel === 0
           : id === "taverne2" ? e.taverneLevel === 1
-            : id === "muraille" ? !e.builds.some((b) => b.bld === "muraille")
+            : id.startsWith("muraille") ? !e.builds.some((b) => b.bld === id)
               : true
   );
 }
@@ -1342,7 +1468,6 @@ function BuildingCard({ e, act, idx, close }: { e: Engine; act: (a: string, payl
       {b.bld === "champ" && stockNode && (
         <div className="mt-1 text-xs">Stock actuel : {Math.floor(stockNode.stock)} blé (repousse en continu).</div>
       )}
-      {b.bld === "muraille" && <div className="mt-1 text-xs">La horde avance deux fois moins vite pour trouver les 4 portes.</div>}
       {b.bld === "maison" && <div className="mt-1 text-xs">Le village compte {2 + e.builds.filter((x) => x.bld === "maison").length * 5} habitants.</div>}
 
       {b.bld === "forge" && (
@@ -1379,6 +1504,65 @@ function BuildingCard({ e, act, idx, close }: { e: Engine; act: (a: string, payl
           {!canDirect && <div className="mt-1 text-[10px] text-white/40">Un chantier est déjà en cours : attendez qu'il soit achevé.</div>}
         </div>
       )}
+    </Card>
+  );
+}
+
+function WallCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
+  const canDirect = !e.directive;
+  return (
+    <Card title="🧱 Murailles du village" tone="amber">
+      <div className="mb-2 text-[11px] text-white/50">Quatre tronçons indépendants autour du village, percés de 4 portes (N, E, S, O). Personne ne traverse un tronçon : la horde doit le casser ou passer par une porte. Réparation payée avec le coffre de clan.</div>
+      {WALL_SEGS.map((seg) => {
+        const b = e.builds.find((x) => x.bld === `muraille${seg.id}`);
+        if (!b) {
+          const def = BUILDINGS[`muraille${seg.id}` as BuildingId];
+          const can = (Object.keys(def.need) as ResKey[]).every((k) => e.clan[k] >= def.need[k]);
+          return (
+            <div key={seg.id} className="mb-2 rounded-lg bg-white/5 p-2">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span>{seg.icon} Muraille {seg.name}</span>
+                <span className="font-normal text-white/50">non construite</span>
+              </div>
+              <button className="mt-1 w-full rounded-lg bg-emerald-800/70 px-3 py-2 text-left text-[11px] text-white active:bg-emerald-700 disabled:opacity-40"
+                disabled={!canDirect || !can}
+                onClick={() => act("buildWall", seg.id)}>
+                🏗️ Construire · {(Object.keys(def.need) as ResKey[]).map((k) => `${def.need[k]} ${RES[k].label.toLowerCase()}`).join(" + ")} · {def.buildMin / 60} h de jeu
+              </button>
+              {!canDirect && <div className="mt-1 text-[10px] text-white/40">Un chantier est déjà en cours : attendez qu'il soit achevé.</div>}
+            </div>
+          );
+        }
+        const maxHp = WALL_MAX_HP[(b.lvl ?? 1) - 1];
+        const hp = Math.max(0, b.hp ?? maxHp);
+        const dead = hp <= 0;
+        const repCost = Math.ceil((maxHp - hp) / 2);
+        return (
+          <div key={seg.id} className="mb-2 rounded-lg bg-white/5 p-2">
+            <div className="flex items-center justify-between text-xs font-semibold">
+              <span>{dead ? "💥" : "🧱"} Muraille {seg.name}{b.lvl === 2 ? " (niv. 2)" : ""}</span>
+              <span className={dead ? "text-red-400" : "text-white/60"}>{dead ? "DÉTRUITE" : `${Math.round(hp)}/${maxHp}`}</span>
+            </div>
+            <div className="mt-1">
+              <Bar label="Structure" value={hp} max={maxHp} color={hp / maxHp < 0.5 ? "#c08a40" : "#8b9098"} />
+            </div>
+            <div className="mt-2 flex gap-2">
+              <button className="flex-1 rounded-lg bg-sky-800/70 px-2 py-2 text-[11px] text-white active:bg-sky-700 disabled:opacity-40"
+                disabled={hp >= maxHp || e.clan.pierre < repCost}
+                onClick={() => act("repairWall", seg.id)}>
+                🧰 Réparer ({repCost} pierre)
+              </button>
+              {b.lvl !== 2 && (
+                <button className="flex-1 rounded-lg bg-emerald-800/70 px-2 py-2 text-[11px] text-white active:bg-emerald-700 disabled:opacity-40"
+                  disabled={!canDirect || (Object.keys(WALL_UPG_NEED) as ResKey[]).some((k) => e.clan[k] < (WALL_UPG_NEED[k] ?? 0))}
+                  onClick={() => act("upgradeWall", seg.id)}>
+                  ⬆️ Renfort niv. 2 (300 pts)
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })}
     </Card>
   );
 }
@@ -1678,6 +1862,55 @@ function App() {
         break;
       }
       case "clearOrder": eng.order = null; break;
+      case "buildWall": {
+        const segId = payload as WallSegId;
+        const bldId = `muraille${segId}` as BuildingId;
+        if (eng.directive || eng.builds.some((b) => b.bld === bldId)) break;
+        const def = BUILDINGS[bldId];
+        const missing = (Object.keys(def.need) as ResKey[]).filter((k) => eng.clan[k] < def.need[k]);
+        if (missing.length > 0) {
+          m.status = `Il manque au coffre de clan : ${missing.map((k) => `${def.need[k] - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
+          break;
+        }
+        (Object.keys(def.need) as ResKey[]).forEach((k) => { eng.clan[k] -= def.need[k]; });
+        const seg = WALL_SEGS.find((s) => s.id === segId)!;
+        const D = Math.PI / 180;
+        eng.directive = { bld: bldId, x: TOWN.x + VILLAGE_R * Math.cos(seg.mid * D), y: TOWN.y + VILLAGE_R * Math.sin(seg.mid * D), endsAt: eng.clock + def.buildMin };
+        pushChat(eng, "systeme", `🏗️ Chantier lancé : ${def.label} (${def.buildMin / 60} h de jeu).`);
+        break;
+      }
+      case "repairWall": {
+        const segId = payload as WallSegId;
+        const b = eng.builds.find((x) => x.bld === `muraille${segId}`);
+        if (!b) break;
+        const maxHp = WALL_MAX_HP[(b.lvl ?? 1) - 1];
+        const hp = b.hp ?? maxHp;
+        if (hp >= maxHp) break;
+        const cost = Math.ceil((maxHp - hp) / 2);
+        if (eng.clan.pierre < cost) {
+          m.status = `Il manque ${cost - eng.clan.pierre} pierre au coffre de clan pour réparer la muraille ${wallSegLabel(segId)}.`;
+          break;
+        }
+        eng.clan.pierre -= cost;
+        b.hp = maxHp;
+        pushLog(eng, `🧱 Muraille ${wallSegLabel(segId)} réparée (${cost} pierre).`);
+        break;
+      }
+      case "upgradeWall": {
+        const segId = payload as WallSegId;
+        const bldId = `muraille${segId}` as BuildingId;
+        const b = eng.builds.find((x) => x.bld === bldId);
+        if (!b || eng.directive || (b.lvl ?? 1) !== 1) break;
+        const missing = (Object.keys(WALL_UPG_NEED) as ResKey[]).filter((k) => eng.clan[k] < (WALL_UPG_NEED[k] ?? 0));
+        if (missing.length > 0) {
+          m.status = `Il manque au coffre de clan pour le renfort : ${missing.map((k) => `${(WALL_UPG_NEED[k] ?? 0) - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
+          break;
+        }
+        (Object.keys(WALL_UPG_NEED) as ResKey[]).forEach((k) => { eng.clan[k] -= WALL_UPG_NEED[k] ?? 0; });
+        eng.directive = { bld: bldId, x: b.x, y: b.y, endsAt: eng.clock + WALL_UPG_MIN, upg: true };
+        pushChat(eng, "systeme", `🏗️ Renfort lancé : muraille ${wallSegLabel(segId)} niveau 2 (${WALL_UPG_MIN / 60} h de jeu).`);
+        break;
+      }
     }
   };
 
@@ -1699,7 +1932,12 @@ function App() {
       m.status = "Ce bâtiment doit être dans l'enceinte du village : à l'intérieur du cercle en pointillés.";
       return;
     }
-    if (pendingBuild === "muraille") { x = TOWN.x; y = TOWN.y; } // la muraille fait le tour du village
+    if (pendingBuild.startsWith("muraille")) {
+      const seg = WALL_SEGS.find((s) => `muraille${s.id}` === pendingBuild)!;
+      const D = Math.PI / 180;
+      x = TOWN.x + VILLAGE_R * Math.cos(seg.mid * D); // le tronçon se dresse sur son arc, pas sur la mairie
+      y = TOWN.y + VILLAGE_R * Math.sin(seg.mid * D);
+    }
     const def = BUILDINGS[pendingBuild];
     const missing = (Object.keys(def.need) as ResKey[]).filter((k) => eng.clan[k] < def.need[k]);
     if (missing.length > 0) {
@@ -1713,13 +1951,17 @@ function App() {
   };
 
   // Clic sur un bâtiment construit : ouvre son panneau de gestion (les deux rôles).
+  // Les tronçons de muraille sont exclus : ils ont leur propre panneau.
   const bldClick = (eng: Engine, x: number, y: number): boolean => {
-    const idx = eng.builds.findIndex((b) => dist(x, y, b.x, b.y) < 8);
+    const idx = eng.builds.findIndex((b) => !b.bld.startsWith("muraille") && dist(x, y, b.x, b.y) < 8);
     if (idx < 0) return false;
     setSelectedBld(idx);
     setModal("batiment");
     return true;
   };
+
+  // Clic près de l'anneau de la muraille : panneau des 4 tronçons (maire seulement).
+  const wallClick = (x: number, y: number): boolean => Math.abs(dist(x, y, TOWN.x, TOWN.y) - VILLAGE_R) < 9;
 
   // Clics sur la Carte du maire (vue complète) : pictogramme, construction, bâtiment ou chantier.
   const carteClick = (x: number, y: number) => {
@@ -1733,7 +1975,8 @@ function App() {
     }
     // Chantier en cours : un clic dessus ouvre son avancement.
     if (eng.directive && dist(x, y, eng.directive.x, eng.directive.y) < 8) { setModal("chantier"); return; }
-    bldClick(eng, x, y);
+    if (bldClick(eng, x, y)) return;
+    if (wallClick(x, y)) { setModal("muraille"); return; }
   };
 
   const onMapClick = (x: number, y: number) => {
@@ -1756,6 +1999,7 @@ function App() {
         return;
       }
       if (bldClick(eng, x, y)) return;
+      if (wallClick(x, y)) { setModal("muraille"); return; }
       m.status = "Choisissez une construction dans 📜 Ordres, puis touchez la carte pour la placer.";
     } else {
       const v = eng.villager;
@@ -1770,12 +2014,12 @@ function App() {
       const n = eng.nodes.find((n) => dist(x, y, n.x, n.y) < 3.5 && eng.revealed.has(tileKey(n.x, n.y)));
       const target = n ? { x: n.x, y: n.y } : { x, y };
       const label = n ? n.label : "exploration";
-      const raw = findPath(eng.revealed, v.x, v.y, target.x, target.y);
+      const raw = findPath(eng, eng.revealed, v.x, v.y, target.x, target.y);
       if (!raw) {
         v.status = "Trop loin : zone inconnue. Explorez case par case.";
         return;
       }
-      const pts = smoothPath(eng.revealed, v.x, v.y, target, raw);
+      const pts = smoothPath(eng, eng.revealed, v.x, v.y, target, raw);
       v.task = pts.length > 0 ? { kind: "gotoPath", pts, label } : { kind: "idle" };
       if (pts.length === 0) v.status = "Vous êtes déjà ici.";
     }
@@ -1966,6 +2210,11 @@ function App() {
             <BuildingCard e={e} act={act} idx={selectedBld} close={() => { setModal(null); setSelectedBld(null); }} />
           </Modal>
         )}
+        {modal === "muraille" && (
+          <Modal title="🧱 Murailles du village" onClose={() => setModal(null)}>
+            <WallCard e={e} act={act} />
+          </Modal>
+        )}
         {modal === "carte" && (
           <Modal title="🗺️ Carte du maire : vue complète" onClose={() => setModal(null)}>
             <div className="aspect-square w-full overflow-hidden rounded-lg border border-white/15 bg-black/40">
@@ -1999,7 +2248,7 @@ function App() {
                 <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel ou coffre de clan (anonyme, réservé aux constructions du maire).</li>
                 <li>🏗️ <b>Construction libre</b> : le maire choisit un bâtiment dans 📜 Ordres (payé avec le coffre de clan), puis touche la carte pour le placer où il veut. Maisons, champ et tavernes restent dans l'enceinte du village (cercle en pointillés autour de la mairie) ; l'atelier de bûcheron peut sortir des murs, près des forêts.</li>
                 <li>🍺 <b>Tavernes</b> : se reposer à la mairie remonte l'énergie doucement ; une taverne (puis sa niveau 2) récupère l'énergie bien plus vite.</li>
-                <li>🧱 <b>Muraille</b> : le maire peut construire une muraille qui fait le tour du village (cercle de 14 cases de diamètre) avec 4 portes au nord, est, sud et ouest. La horde ralentit pour trouver les portes.</li>
+                <li>🧱 <b>Muraille</b> : 4 tronçons indépendants (nord-est, sud-est, sud-ouest, nord-ouest) formant un cercle de 14 cases de diamètre, percé de 4 portes (nord, est, sud, ouest). Impossible de traverser un tronçon : habitants comme gobelins passent par les portes... mais la horde peut aussi casser un tronçon pour entrer. Le maire clique un tronçon (ou la carte près du mur) pour le réparer (pierre) ou le renforcer au niveau 2.</li>
                 <li>😴 <b>Épuisement</b> : à énergie 0, toutes les actions continuent mais 3× plus lentement. Repos à la mairie ou à la taverne pour récupérer.</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
                 <li>🔨 <b>Forge à construire</b> : il n'y a pas de forge au départ. Le maire construit la Forge, puis débloque les recettes une par une (gourdin, lingot de fer, épée) avec le coffre de clan. Le villageois ne peut forger que les recettes débloquées, sur place à la forge.</li>
@@ -2020,6 +2269,7 @@ function App() {
   );
 }
 
-if (window.__ronmStage) window.__ronmStage(95, "Lancement du village…");
-ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
-if (window.__ronmReady) window.__ronmReady();
+// --- Boot (déploiement statique) ---
+__ronmStage(95, "Lancement du village…");
+ReactDOM.createRoot(document.getElementById("root")!).render(React.createElement(App));
+(window as any).__ronmReady();
