@@ -673,7 +673,9 @@ function stepMayor(e: Engine, dtMin: number) {
       e.atelierLevel = 1;
       pushLog(e, `🏗️ ${def.label} terminé ! ${def.gain}.`);
     } else if (b.bld === "atelier2") {
-      e.builds.push(b);
+      // Amélioration : l'atelier de niv. 1 devient un atelier de niv. 2.
+      const i = e.builds.findIndex((x) => x.bld === "atelier1");
+      if (i >= 0) e.builds[i] = b; else e.builds.push(b);
       e.atelierLevel = 2;
       pushLog(e, `🏗️ ${def.label} terminé ! ${def.gain}.`);
     } else if (b.bld === "taverne1") {
@@ -691,7 +693,7 @@ function stepMayor(e: Engine, dtMin: number) {
       pushLog(e, "🧱 La muraille fait le tour du village : 4 portes, la horde ralentit !");
     } else if (b.bld === "forge") {
       e.builds.push(b);
-      pushLog(e, "🔨 La forge est construite ! Le maire peut maintenant débloquer les recettes (📜 Ordres).");
+      pushLog(e, "🔨 La forge est construite ! Cliquez la Forge sur la carte pour débloquer les recettes.");
     } else {
       e.builds.push(b);
       pushLog(e, `🏠 Une nouvelle maison est achevée ! ${def.gain}.`);
@@ -1207,7 +1209,7 @@ function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: 
   );
   return (
     <Card title="Construire (maire) : placement libre">
-      <div className="mb-2 text-[11px] text-white/50">Les ressources sont prises dans le coffre de clan. Choisissez un bâtiment, puis touchez la carte pour le placer où vous voulez.</div>
+      <div className="mb-2 text-[11px] text-white/50">Les ressources sont prises dans le coffre de clan. Choisissez un bâtiment, puis touchez la carte pour le placer où vous voulez. Astuce : cliquez un bâtiment déjà construit pour le gérer (détails, améliorations, déblocage des recettes de la Forge).</div>
       {buildable.map((id) => {
         const def = BUILDINGS[id];
         const can = (Object.keys(def.need) as ResKey[]).every((k) => e.clan[k] >= def.need[k]);
@@ -1285,14 +1287,26 @@ function SiteCard({ e }: { e: Engine }) {
   );
 }
 
-function ForgeUnlockCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
-  const forge = e.builds.some((b) => b.bld === "forge");
+function BuildingCard({ e, act, idx, close }: { e: Engine; act: (a: string, payload?: any) => void; idx: number; close: () => void }) {
+  const b = e.builds[idx];
+  if (!b) { close(); return null; }
+  const def = BUILDINGS[b.bld];
+  const canDirect = !e.directive;
+  const upgrade: { to: BuildingId } | null =
+    b.bld === "taverne1" ? { to: "taverne2" } : b.bld === "atelier1" ? { to: "atelier2" } : null;
+  const stockNode = b.bld === "champ" ? e.nodes.find((n) => n.kind === "ble" && n.x === b.x && n.y === b.y) : null;
   return (
-    <Card title="Forge : déblocage des recettes">
-      {!forge && <div className="text-xs text-white/50">Construisez d'abord la Forge (boutons plus bas) pour pouvoir débloquer les recettes.</div>}
-      {forge && (
-        <div>
-          <div className="mb-2 text-[11px] text-white/50">Chaque déblocage est payé avec le coffre de clan. La recette devient forgeable par le villageois.</div>
+    <Card title={`${def.icon} ${def.label}`} tone="amber">
+      <div className="text-xs text-white/80">{def.gain}.</div>
+      {b.bld === "champ" && stockNode && (
+        <div className="mt-1 text-xs">Stock actuel : {Math.floor(stockNode.stock)} blé (repousse en continu).</div>
+      )}
+      {b.bld === "muraille" && <div className="mt-1 text-xs">La horde avance deux fois moins vite pour trouver les 4 portes.</div>}
+      {b.bld === "maison" && <div className="mt-1 text-xs">Le village compte {2 + e.builds.filter((x) => x.bld === "maison").length * 5} habitants.</div>}
+
+      {b.bld === "forge" && (
+        <div className="mt-2">
+          <div className="mb-2 text-[11px] text-white/50">Débloquez les recettes (payé avec le coffre de clan). La recette devient forgeable par le villageois, sur place.</div>
           {(Object.keys(CRAFTS) as CraftRecipe[]).map((r) => {
             const c = CRAFTS[r];
             const cost = UNLOCK_COST[r];
@@ -1310,6 +1324,18 @@ function ForgeUnlockCard({ e, act }: { e: Engine; act: (a: string, payload?: any
               </div>
             );
           })}
+        </div>
+      )}
+
+      {upgrade && (
+        <div className="mt-2">
+          <button className="w-full rounded-lg bg-emerald-800/70 px-3 py-2.5 text-left text-xs text-white active:bg-emerald-700 disabled:opacity-40"
+            disabled={!canDirect || (Object.keys(BUILDINGS[upgrade.to].need) as ResKey[]).some((k) => e.clan[k] < (BUILDINGS[upgrade.to].need[k] ?? 0))}
+            onClick={() => act("upgradeBld", idx)}>
+            ⬆️ Améliorer : {BUILDINGS[upgrade.to].label}<br />
+            <span className="text-white/60">{(Object.keys(BUILDINGS[upgrade.to].need) as ResKey[]).map((k) => `${BUILDINGS[upgrade.to].need[k]} ${RES[k].label.toLowerCase()}`).join(" + ")} · {BUILDINGS[upgrade.to].buildMin / 60} h de jeu · {BUILDINGS[upgrade.to].gain}</span>
+          </button>
+          {!canDirect && <div className="mt-1 text-[10px] text-white/40">Un chantier est déjà en cours : attendez qu'il soit achevé.</div>}
         </div>
       )}
     </Card>
@@ -1469,6 +1495,7 @@ function App() {
   const [, setTick] = useState(0);
   const [role, setRole] = useState<"villageois" | "maire">("villageois");
   const [pendingPicto, setPendingPicto] = useState<string | null>(null);
+  const [selectedBld, setSelectedBld] = useState<number | null>(null);
   const [pendingBuild, setPendingBuild] = useState<BuildingId | null>(null);
 
   const [started, setStarted] = useState(false);
@@ -1585,6 +1612,25 @@ function App() {
         pushChat(eng, "systeme", `🔨 Recette débloquée à la forge : ${CRAFTS[r].label}. Le villageois peut la forger.`);
         break;
       }
+      case "upgradeBld": {
+        const idx = payload as number;
+        const b = eng.builds[idx];
+        if (!b || eng.directive) break;
+        const next: BuildingId | null = b.bld === "taverne1" ? "taverne2" : b.bld === "atelier1" ? "atelier2" : null;
+        if (!next) break;
+        const def = BUILDINGS[next];
+        const missing = (Object.keys(def.need) as ResKey[]).filter((k) => eng.clan[k] < def.need[k]);
+        if (missing.length > 0) {
+          m.status = `Il manque au coffre de clan pour l'amélioration : ${missing.map((k) => `${def.need[k] - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
+          break;
+        }
+        (Object.keys(def.need) as ResKey[]).forEach((k) => { eng.clan[k] -= def.need[k]; });
+        eng.directive = { bld: next, x: b.x, y: b.y, endsAt: eng.clock + def.buildMin };
+        setSelectedBld(null);
+        setModal(null);
+        pushChat(eng, "systeme", `🏗️ Amélioration lancée : ${def.label} (${def.buildMin / 60} h de jeu).`);
+        break;
+      }
       case "setOrder": {
         eng.order = { text: payload as string, at: eng.clock };
         pushChat(eng, "maire", `📜 Ordre : ${payload}`);
@@ -1625,7 +1671,16 @@ function App() {
     pushChat(eng, "systeme", `🏗️ Chantier lancé : ${def.label} (${def.buildMin / 60} h de jeu).`);
   };
 
-  // Clics sur la Carte du maire (vue complète) : pictogramme ou construction.
+  // Clic sur un bâtiment construit : ouvre son panneau de gestion (les deux rôles).
+  const bldClick = (eng: Engine, x: number, y: number): boolean => {
+    const idx = eng.builds.findIndex((b) => dist(x, y, b.x, b.y) < 8);
+    if (idx < 0) return false;
+    setSelectedBld(idx);
+    setModal("batiment");
+    return true;
+  };
+
+  // Clics sur la Carte du maire (vue complète) : pictogramme, construction, bâtiment ou chantier.
   const carteClick = (x: number, y: number) => {
     const eng = engineRef.current;
     if (pendingBuild) { placeBuild(eng, x, y); return; }
@@ -1637,15 +1692,19 @@ function App() {
     }
     // Chantier en cours : un clic dessus ouvre son avancement.
     if (eng.directive && dist(x, y, eng.directive.x, eng.directive.y) < 8) { setModal("chantier"); return; }
+    bldClick(eng, x, y);
   };
 
   const onMapClick = (x: number, y: number) => {
     const eng = engineRef.current;
-    // Chantier en cours : un clic dessus ouvre son avancement (les deux rôles),
-    // sauf si le maire est en train de placer un bâtiment ou un pictogramme.
-    if (eng.directive && !pendingBuild && !pendingPicto && dist(x, y, eng.directive.x, eng.directive.y) < 8) {
-      setModal("chantier");
-      return;
+    // Chantier en cours ou bâtiment construit : un clic dessus ouvre son panneau
+    // (les deux rôles), sauf si le maire place un bâtiment ou un pictogramme.
+    if (!pendingBuild && !pendingPicto) {
+      if (eng.directive && dist(x, y, eng.directive.x, eng.directive.y) < 8) {
+        setModal("chantier");
+        return;
+      }
+      if (bldClick(eng, x, y)) return;
     }
     if (role === "maire") {
       const m = eng.mayor;
@@ -1681,7 +1740,7 @@ function App() {
 
 
 
-  const switchRole = (r: "villageois" | "maire") => { setRole(r); setModal(null); setPendingBuild(null); setPendingPicto(null); };
+  const switchRole = (r: "villageois" | "maire") => { setRole(r); setModal(null); setPendingBuild(null); setPendingPicto(null); setSelectedBld(null); };
 
   return (
     <div className="flex h-[100dvh] justify-center bg-black">
@@ -1843,7 +1902,6 @@ function App() {
             <div className="flex flex-col gap-3">
               <PlanCard e={e} act={act} />
               <OrderCard e={e} act={act} />
-              <ForgeUnlockCard e={e} act={act} />
               <BuildCard e={e} act={act} pendingBuild={pendingBuild} cancelBuild={() => setPendingBuild(null)} />
             </div>
           </Modal>
@@ -1856,6 +1914,11 @@ function App() {
         {modal === "chantier" && e.directive && (
           <Modal title="🏗️ Chantier en cours" onClose={() => setModal(null)}>
             <SiteCard e={e} />
+          </Modal>
+        )}
+        {modal === "batiment" && selectedBld != null && e.builds[selectedBld] && (
+          <Modal title="🏠 Bâtiment du village" onClose={() => setModal(null)}>
+            <BuildingCard e={e} act={act} idx={selectedBld} close={() => { setModal(null); setSelectedBld(null); }} />
           </Modal>
         )}
         {modal === "carte" && (
