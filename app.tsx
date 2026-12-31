@@ -555,6 +555,10 @@ function smoothPath(revealed: Set<string>, sx: number, sy: number, target: { x: 
 
 function stepMayor(e: Engine, dtMin: number) {
   const m = e.mayor;
+  // Le maire explore aussi : même brouillard que le villageois sur sa vue principale.
+  for (let i = 0; i < 16; i++) for (let j = 0; j < 16; j++) {
+    if (dist(m.x, m.y, i * 10 + 5, j * 10 + 5) < REVEAL_RADIUS) e.revealed.add(`${i},${j}`);
+  }
   if (m.dest) {
     if (moveToward(m, m.dest.x, m.dest.y, dtMin)) {
       m.status = ALTARS.some((a) => dist(m.x, m.y, a.x, a.y) < 5) ? "À un autel des marchands." : "Arrivé.";
@@ -704,7 +708,7 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-function MapView({ e, role, onMapClick, pendingBuild }: { e: Engine; role: "maire" | "villageois"; onMapClick: (x: number, y: number) => void; pendingBuild: BuildingId | null }) {
+function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role: "maire" | "villageois"; onMapClick: (x: number, y: number) => void; pendingBuild: BuildingId | null; full?: boolean }) {
   const isMayor = role === "maire";
   const viewer = isMayor ? e.mayor : e.villager;
   const near = (x: number, y: number) => dist(viewer.x, viewer.y, x, y) < LOCAL_SIGHT;
@@ -712,7 +716,7 @@ function MapView({ e, role, onMapClick, pendingBuild }: { e: Engine; role: "mair
   for (let i = 0; i < 16; i++) {
     for (let j = 0; j < 16; j++) {
       const key = `${i},${j}`;
-      const revealed = isMayor || e.revealed.has(key);
+      const revealed = full || e.revealed.has(key);
       tiles.push(
         <rect key={key} x={i * 10} y={j * 10} width={10} height={10}
           fill={revealed ? "#3b4a3a" : "#12160f"}
@@ -720,7 +724,7 @@ function MapView({ e, role, onMapClick, pendingBuild }: { e: Engine; role: "mair
       );
     }
   }
-  const seen = (x: number, y: number) => isMayor || e.revealed.has(tileKey(x, y));
+  const seen = (x: number, y: number) => !!full || e.revealed.has(tileKey(x, y));
 
   return (
     <svg
@@ -739,11 +743,11 @@ function MapView({ e, role, onMapClick, pendingBuild }: { e: Engine; role: "mair
       {tiles}
 
       {/* Terrain : montagne et rivière (visibles seulement si découvertes) */}
-      <g opacity={isMayor || e.revealed.has(tileKey(136, 32)) ? 1 : 0}>
+      <g opacity={full || e.revealed.has(tileKey(136, 32)) ? 1 : 0}>
         <path d={MOUNTAIN_PATH} fill="#6b6f76" stroke="#8b9098" strokeWidth={0.8} />
         <text x={134} y={34} textAnchor="middle" fontSize={5} fill="#d8dce2">Montagne</text>
       </g>
-      <g opacity={isMayor || e.revealed.has(tileKey(48, 108)) ? 1 : 0}>
+      <g opacity={full || e.revealed.has(tileKey(48, 108)) ? 1 : 0}>
         <path d={RIVER_PATH} fill="none" stroke="#4a7ec2" strokeWidth={4} strokeLinecap="round" />
       </g>
 
@@ -1010,7 +1014,7 @@ function MayorStatusCard({ e, act }: { e: Engine; act: (a: string, payload?: any
   );
 }
 
-function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: string, payload?: any) => void; pendingBuild: BuildingId | null; cancelBuild: () => void }) {
+function BuildCard({ e, act, pendingBuild, cancelBuild, selectedParcel, clearParcel }: { e: Engine; act: (a: string, payload?: any) => void; pendingBuild: BuildingId | null; cancelBuild: () => void; selectedParcel: number | null; clearParcel: () => void }) {
   if (e.directive) {
     const def = BUILDINGS[e.directive.bld];
     const rest = Math.max(0, Math.ceil(e.directive.endsAt - e.clock));
@@ -1029,6 +1033,33 @@ function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: 
         <button className="mt-2 w-full rounded-lg bg-red-900/60 px-3 py-2 text-[11px] text-white active:bg-red-800" onClick={cancelBuild}>Annuler</button>
       </Card>
     );
+  }
+  if (selectedParcel != null) {
+    const p = e.parcels[selectedParcel];
+    if (!p || p.built) { clearParcel(); }
+    else {
+      const buildable = (Object.keys(BUILDINGS) as BuildingId[]).filter((id) =>
+        id === "atelier1" ? e.atelierLevel === 0 : id === "atelier2" ? e.atelierLevel === 1 : true
+      );
+      return (
+        <Card title={`Parcelle choisie (${Math.round(p.x)} ; ${Math.round(p.y)})`} tone="amber">
+          <div className="mb-2 text-[11px] text-white/50">Que construire ici ? Les ressources sont prises dans le coffre de clan.</div>
+          {buildable.map((id) => {
+            const def = BUILDINGS[id];
+            const can = (Object.keys(def.need) as ResKey[]).every((k) => e.clan[k] >= def.need[k]);
+            return (
+              <button key={id} disabled={!can}
+                className="mb-2 w-full rounded-lg bg-emerald-800/70 px-3 py-3 text-left text-xs text-white active:bg-emerald-700 disabled:opacity-40"
+                onClick={() => act("startBuild", { bld: id, parcel: selectedParcel })}>
+                {def.icon} {def.label}<br />
+                <span className="text-white/60">{(Object.keys(def.need) as ResKey[]).map((k) => `${def.need[k]} ${RES[k].label.toLowerCase()}`).join(" + ")} · {def.buildMin / 60} h de jeu · {def.gain}</span>
+              </button>
+            );
+          })}
+          <button className="w-full rounded-lg bg-red-900/60 px-3 py-2 text-[11px] text-white active:bg-red-800" onClick={clearParcel}>Annuler le choix de parcelle</button>
+        </Card>
+      );
+    }
   }
   const buildable = (Object.keys(BUILDINGS) as BuildingId[]).filter((id) =>
     id === "atelier1" ? e.atelierLevel === 0 : id === "atelier2" ? e.atelierLevel === 1 : true
@@ -1187,6 +1218,7 @@ function App() {
   const [role, setRole] = useState<"villageois" | "maire">("villageois");
   const [pendingPicto, setPendingPicto] = useState<string | null>(null);
   const [pendingBuild, setPendingBuild] = useState<BuildingId | null>(null);
+  const [selectedParcel, setSelectedParcel] = useState<number | null>(null);
   const [started, setStarted] = useState(false);
   const [modal, setModal] = useState<string | null>(null);
 
@@ -1269,6 +1301,22 @@ function App() {
         setModal(null);
         break;
       }
+      case "startBuild": {
+        const { bld, parcel } = payload as { bld: BuildingId; parcel: number };
+        if (eng.directive || !eng.parcels[parcel] || eng.parcels[parcel].built) break;
+        const def = BUILDINGS[bld];
+        const missing = (Object.keys(def.need) as ResKey[]).filter((k) => eng.clan[k] < def.need[k]);
+        if (missing.length > 0) {
+          m.status = `Il manque au coffre de clan : ${missing.map((k) => `${def.need[k] - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
+          break;
+        }
+        (Object.keys(def.need) as ResKey[]).forEach((k) => { eng.clan[k] -= def.need[k]; });
+        eng.directive = { bld, parcel, endsAt: eng.clock + def.buildMin };
+        setSelectedParcel(null);
+        setModal(null);
+        pushChat(eng, "systeme", `🏗️ Chantier lancé : ${def.label} (${def.buildMin / 60} h de jeu).`);
+        break;
+      }
       case "withdraw": {
         const k = payload as ResKey;
         const q = Math.floor(eng.clan[k]);
@@ -1303,26 +1351,56 @@ function App() {
     v.task = { kind: "craft", recipe: r, endsAt: eng.clock + c.minutes };
   };
 
+  // Le maire touche une parcelle libre : ouvre le choix de construction pour cette parcelle.
+  const tapParcel = (eng: Engine, x: number, y: number): boolean => {
+    const idx = eng.parcels.findIndex((p) => !p.built && dist(x, y, p.x, p.y) < 8);
+    if (idx < 0) return false;
+    setSelectedParcel(idx);
+    setModal("ordres");
+    eng.mayor.status = "Parcelle choisie : choisissez la construction.";
+    return true;
+  };
+
+  // Pose le bâtiment en attente sur la parcelle libre visée (vue principale ou Carte).
+  const placeBuild = (eng: Engine, x: number, y: number) => {
+    if (!pendingBuild) return;
+    const m = eng.mayor;
+    const idx = eng.parcels.findIndex((p) => !p.built && dist(x, y, p.x, p.y) < 8);
+    if (idx < 0) {
+      m.status = "Aucune parcelle libre ici — visez les cadrillages en pointillés.";
+      return;
+    }
+    const def = BUILDINGS[pendingBuild];
+    const missing = (Object.keys(def.need) as ResKey[]).filter((k) => eng.clan[k] < def.need[k]);
+    if (missing.length > 0) {
+      m.status = `Il manque au coffre de clan : ${missing.map((k) => `${def.need[k] - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
+      return;
+    }
+    (Object.keys(def.need) as ResKey[]).forEach((k) => { eng.clan[k] -= def.need[k]; });
+    eng.directive = { bld: pendingBuild, parcel: idx, endsAt: eng.clock + def.buildMin };
+    setPendingBuild(null);
+    pushChat(eng, "systeme", `🏗️ Chantier lancé : ${def.label} (${def.buildMin / 60} h de jeu).`);
+  };
+
+  // Clics sur la Carte du maire (vue complète) : pictogramme, construction, ou choix de parcelle.
+  const carteClick = (x: number, y: number) => {
+    const eng = engineRef.current;
+    if (pendingBuild) { placeBuild(eng, x, y); return; }
+    if (pendingPicto) {
+      eng.pictos.push({ id: eng.nextId++, x, y, icon: pendingPicto, expiresAt: eng.clock + PICTO_TTL });
+      setPendingPicto(null);
+      pushChat(eng, "systeme", "📍 Le maire a placé un pictogramme sur la carte.");
+      return;
+    }
+    tapParcel(eng, x, y);
+  };
+
   const onMapClick = (x: number, y: number) => {
     const eng = engineRef.current;
     if (role === "maire") {
       const m = eng.mayor;
       if (pendingBuild) {
-        const idx = eng.parcels.findIndex((p) => !p.built && dist(x, y, p.x, p.y) < 8);
-        if (idx < 0) {
-          m.status = "Aucune parcelle libre ici — visez les cadrillages en pointillés.";
-          return;
-        }
-        const def = BUILDINGS[pendingBuild];
-        const missing = (Object.keys(def.need) as ResKey[]).filter((k) => eng.clan[k] < def.need[k]);
-        if (missing.length > 0) {
-          m.status = `Il manque au coffre de clan : ${missing.map((k) => `${def.need[k] - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
-          return;
-        }
-        (Object.keys(def.need) as ResKey[]).forEach((k) => { eng.clan[k] -= def.need[k]; });
-        eng.directive = { bld: pendingBuild, parcel: idx, endsAt: eng.clock + def.buildMin };
-        setPendingBuild(null);
-        pushChat(eng, "systeme", `🏗️ Chantier lancé : ${def.label} (${def.buildMin / 60} h de jeu).`);
+        placeBuild(eng, x, y);
         return;
       }
       if (pendingPicto) {
@@ -1331,6 +1409,7 @@ function App() {
         pushChat(eng, "systeme", "📍 Le maire a placé un pictogramme sur la carte.");
         return;
       }
+      if (tapParcel(eng, x, y)) return;
       m.dest = { x, y };
       m.status = "En promenade...";
     } else {
@@ -1354,7 +1433,7 @@ function App() {
 
 
 
-  const switchRole = (r: "villageois" | "maire") => { setRole(r); setModal(null); setPendingBuild(null); setPendingPicto(null); };
+  const switchRole = (r: "villageois" | "maire") => { setRole(r); setModal(null); setPendingBuild(null); setPendingPicto(null); setSelectedParcel(null); };
 
   return (
     <div className="flex h-[100dvh] justify-center bg-black">
@@ -1412,7 +1491,7 @@ function App() {
             </div>
           ) : (
             <div className="flex items-center justify-between px-1 py-1.5 text-[11px] text-white/60">
-              <span>{pendingBuild ? "Touchez une parcelle libre pour construire" : pendingPicto ? `Touchez la carte pour placer ${pendingPicto}` : "Touchez la carte pour déplacer le maire"}</span>
+              <span>{pendingBuild ? "Touchez une parcelle libre pour construire" : pendingPicto ? `Touchez la carte pour placer ${pendingPicto}` : "Touchez une parcelle pointillée pour construire, ou la carte pour marcher"}</span>
               {(pendingPicto || pendingBuild) && <button className="rounded bg-white/10 px-2 py-1 text-white/80" onClick={() => { setPendingPicto(null); setPendingBuild(null); }}>annuler</button>}
             </div>
           )}
@@ -1450,7 +1529,7 @@ function App() {
               { icon: "👑", label: "Maire", id: "maire" },
               { icon: "📜", label: "Ordres", id: "ordres" },
               { icon: "🏦", label: "Coffre", id: "coffre" },
-              { icon: "📍", label: "Marque", id: "marque" },
+              { icon: "🗺️", label: "Carte", id: "carte" },
               { icon: "💬", label: "Chat", id: "chat" },
             ]
           ).map((b) => (
@@ -1494,7 +1573,7 @@ function App() {
         )}
         {modal === "ordres" && (
           <Modal title="📜 Ordres du maire : constructions" onClose={() => setModal(null)}>
-            <BuildCard e={e} act={act} pendingBuild={pendingBuild} cancelBuild={() => setPendingBuild(null)} />
+            <BuildCard e={e} act={act} pendingBuild={pendingBuild} cancelBuild={() => setPendingBuild(null)} selectedParcel={selectedParcel} clearParcel={() => setSelectedParcel(null)} />
           </Modal>
         )}
         {modal === "coffre" && (
@@ -1502,9 +1581,15 @@ function App() {
             <ClanCard e={e} act={act} />
           </Modal>
         )}
-        {modal === "marque" && (
-          <Modal title="📍 Pictogrammes" onClose={() => setModal(null)}>
-            <PictoCard e={e} picto={pendingPicto} setPicto={setPendingPicto} />
+        {modal === "carte" && (
+          <Modal title="🗺️ Carte du maire : vue complète" onClose={() => setModal(null)}>
+            <div className="aspect-square w-full overflow-hidden rounded-lg border border-white/15 bg-black/40">
+              <MapView e={e} role="maire" full onMapClick={carteClick} pendingBuild={pendingBuild} />
+            </div>
+            <div className="mt-1 text-[11px] text-white/50">Touchez la carte pour y placer le pictogramme choisi, ou une parcelle libre pour y construire.</div>
+            <div className="mt-2">
+              <PictoCard e={e} picto={pendingPicto} setPicto={setPendingPicto} />
+            </div>
           </Modal>
         )}
 
@@ -1522,7 +1607,7 @@ function App() {
                 <li>🏗️ <b>Parcelles constructibles</b> : autour de la mairie, des parcelles en pointillés attendent les bâtiments. Le maire choisit une construction dans 📜 Ordres (payée avec le coffre de clan), puis touche une parcelle : champ de blé, atelier de bûcheron, maisons qui font grossir le village (Pop.).</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
                 <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
-                <li>🟡 <b>Maire</b> : toute la carte, les constructions sur parcelles, le coffre de clan, des pictogrammes visibles de tous, le chat public. Il peut aussi marcher jusqu'à un autel...</li>
+                <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous. Il touche une <b>parcelle en pointillés</b> (sur la carte ou la Carte) pour choisir ce qu'on y construit ; le coffre de clan finance. Il peut aussi marcher jusqu'à un autel...</li>
                 <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. La horde descend de la montagne le jour 2 à 20h00. Si le maire meurt, tout le monde perd.</li>
               </ul>
               <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
