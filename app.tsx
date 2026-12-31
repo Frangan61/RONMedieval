@@ -509,6 +509,42 @@ function findPath(revealed: Set<string>, sx: number, sy: number, tx: number, ty:
 }
 const isSticky = (s: string) => STICKY.some((p) => s.startsWith(p));
 
+// Adoucissement du chemin (string pulling) : le BFS passe de centre de case en
+// centre de case, ce qui donne des trajets en zigzag. On saute donc tous les
+// points intermédiaires qu'un segment droit peut traverser en restant dans les
+// cases connues, et on vise le point exact du clic.
+function lineClear(revealed: Set<string>, ax: number, ay: number, bx: number, by: number, endSlack: number): boolean {
+  const d = dist(ax, ay, bx, by);
+  if (d <= 0.5) return true;
+  const steps = Math.max(2, Math.ceil(d / 2));
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    if (d - t * d <= endSlack) return true; // la fin du segment peut déborder d'une case (clic en frontière)
+    if (!revealed.has(tileKey(ax + (bx - ax) * t, ay + (by - ay) * t))) return false;
+  }
+  return true;
+}
+
+function smoothPath(revealed: Set<string>, sx: number, sy: number, target: { x: number; y: number }, path: { x: number; y: number }[]): { x: number; y: number }[] {
+  const pts = path.slice(1).map((p) => ({ x: p.x, y: p.y }));
+  pts.push({ x: target.x, y: target.y });
+  const last = pts.length - 1;
+  const out: { x: number; y: number }[] = [];
+  let cx = sx, cy = sy, i = 0;
+  while (i < last) {
+    let next = i;
+    for (let j = last; j > i; j--) {
+      if (lineClear(revealed, cx, cy, pts[j].x, pts[j].y, j === last ? 11 : 0)) { next = j; break; }
+    }
+    out.push(pts[next]);
+    cx = pts[next].x; cy = pts[next].y;
+    i = next + 1;
+  }
+  const lastOut = out.length ? out[out.length - 1] : { x: sx, y: sy };
+  if (dist(lastOut.x, lastOut.y, target.x, target.y) > 0.5) out.push(pts[last]);
+  return out;
+}
+
 function stepMayor(e: Engine, dtMin: number) {
   const m = e.mayor;
   if (m.dest) {
@@ -1280,13 +1316,12 @@ function App() {
       const n = eng.nodes.find((n) => dist(x, y, n.x, n.y) < 3.5 && eng.revealed.has(tileKey(n.x, n.y)));
       const target = n ? { x: n.x, y: n.y } : { x, y };
       const label = n ? n.label : "exploration";
-      const path = findPath(eng.revealed, v.x, v.y, target.x, target.y);
-      if (!path) {
+      const raw = findPath(eng.revealed, v.x, v.y, target.x, target.y);
+      if (!raw) {
         v.status = "Trop loin : zone inconnue. Explorez case par case.";
         return;
       }
-      const pts = path.length > 1 ? path.slice(1) : [];
-      if (pts.length > 0) pts[pts.length - 1] = target;
+      const pts = smoothPath(eng.revealed, v.x, v.y, target, raw);
       v.task = pts.length > 0 ? { kind: "gotoPath", pts, label } : { kind: "idle" };
       if (pts.length === 0) v.status = "Vous êtes déjà ici.";
     }
