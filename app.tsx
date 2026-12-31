@@ -1112,6 +1112,47 @@ function VillagerInvCard({ e }: { e: Engine }) {
   );
 }
 
+function TavernCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
+  const v = e.villager;
+  const tavern = e.builds.find((b) => b.bld === "taverne1" || b.bld === "taverne2");
+  if (!tavern || dist(v.x, v.y, tavern.x, tavern.y) >= 5) return null;
+  const rate = REST_RATE_TAVERNE[e.taverneLevel];
+  return (
+    <div className="border-t border-white/10 bg-amber-950/60 px-3 py-2">
+      <div className="mb-1 text-[11px] font-semibold text-amber-200">🍺 Taverne (niv. {e.taverneLevel})</div>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-white/70">Repos ici : +{rate} énergie/min (la santé remonte aussi).</span>
+        <button className="shrink-0 rounded-lg bg-emerald-800/80 px-3 py-2 text-[11px] text-white active:bg-emerald-700" onClick={() => act("rest")}>Se reposer</button>
+      </div>
+    </div>
+  );
+}
+
+function VillagerBuildingCard({ e }: { e: Engine }) {
+  const v = e.villager;
+  const b = e.builds.find((b) => dist(v.x, v.y, b.x, b.y) < 5 && b.bld !== "forge" && b.bld !== "taverne1" && b.bld !== "taverne2");
+  if (!b) return null;
+  const def = BUILDINGS[b.bld];
+  const extra = b.bld === "champ"
+    ? (() => {
+      const n = e.nodes.find((n) => n.kind === "ble" && n.x === b.x && n.y === b.y);
+      return n ? ` Stock actuel : ${Math.floor(n.stock)} blé.` : "";
+    })()
+    : b.bld === "maison"
+      ? ` Population du village : ${2 + e.builds.filter((x) => x.bld === "maison").length * 5}.`
+      : b.bld === "muraille"
+        ? " La horde avance deux fois moins vite pour trouver les 4 portes."
+        : b.bld === "atelier2" || b.bld === "atelier1"
+          ? ` Bonus actuel : +${e.atelierLevel === 1 ? 25 : 55} % de récolte de bois.`
+          : "";
+  return (
+    <div className="border-t border-white/10 bg-white/5 px-3 py-2">
+      <div className="text-[11px] font-semibold text-white/80">{def.icon} {def.label}</div>
+      <div className="text-[11px] text-white/60">{def.gain}.{extra}</div>
+    </div>
+  );
+}
+
 function ForgeCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
   const v = e.villager;
   const forge = e.builds.find((b) => b.bld === "forge");
@@ -1697,15 +1738,6 @@ function App() {
 
   const onMapClick = (x: number, y: number) => {
     const eng = engineRef.current;
-    // Chantier en cours ou bâtiment construit : un clic dessus ouvre son panneau
-    // (les deux rôles), sauf si le maire place un bâtiment ou un pictogramme.
-    if (!pendingBuild && !pendingPicto) {
-      if (eng.directive && dist(x, y, eng.directive.x, eng.directive.y) < 8) {
-        setModal("chantier");
-        return;
-      }
-      if (bldClick(eng, x, y)) return;
-    }
     if (role === "maire") {
       const m = eng.mayor;
       if (pendingBuild) {
@@ -1718,10 +1750,21 @@ function App() {
         pushChat(eng, "systeme", "📍 Le maire a placé un pictogramme sur la carte.");
         return;
       }
+      // Gestion réservée au maire : chantier (avancement) et bâtiments (panneau).
+      if (eng.directive && dist(x, y, eng.directive.x, eng.directive.y) < 8) {
+        setModal("chantier");
+        return;
+      }
+      if (bldClick(eng, x, y)) return;
       m.status = "Choisissez une construction dans 📜 Ordres, puis touchez la carte pour la placer.";
     } else {
       const v = eng.villager;
       if (v.hp <= 0) return;
+      // Le villageois peut consulter l'avancement du chantier en cliquant dessus.
+      if (eng.directive && dist(x, y, eng.directive.x, eng.directive.y) < 8) {
+        setModal("chantier");
+        return;
+      }
       const g = eng.goblins.find((g) => dist(x, y, g.x, g.y) < 4);
       if (g) { v.task = { kind: "fight", goblinId: g.id }; return; }
       const n = eng.nodes.find((n) => dist(x, y, n.x, n.y) < 3.5 && eng.revealed.has(tileKey(n.x, n.y)));
@@ -1824,6 +1867,8 @@ function App() {
 
         {/* Panneaux contextuels (forge, autel) : apparaissent quand on est à côté */}
         {role === "villageois" && <ForgeCard e={e} act={act} />}
+        {role === "villageois" && <TavernCard e={e} act={act} />}
+        {role === "villageois" && <VillagerBuildingCard e={e} />}
         {role === "villageois" && <AltarCard e={e} act={act} />}
 
         {/* Bandeau de statut compact, toujours visible */}
