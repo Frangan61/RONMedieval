@@ -744,7 +744,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         const ctm = svg.getScreenCTM();
         if (!ctm) return;
         const p = pt.matrixTransform(ctm.inverse());
-        onMapClick(Math.max(0, Math.min(160, p.x)), Math.max(0, Math.min(160, p.y)));
+        onMapClick(Math.max(0, Math.min(480, p.x)), Math.max(0, Math.min(480, p.y)));
       }}
     >
       {tiles}
@@ -833,10 +833,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         </g>
       ))}
 
-      <g opacity={seen(e.mayor.x, e.mayor.y) ? 1 : 0}>
-        <circle cx={e.mayor.x} cy={e.mayor.y} r={2.4} fill="#f0c040" stroke="#5a4a10" strokeWidth={0.5} />
-        <text x={e.mayor.x} y={e.mayor.y - 4} textAnchor="middle" fontSize={3.6} fill="#f0c040">Maire</text>
-      </g>
+      {/* Le maire reste à la mairie : pas de marqueur de position sur la carte. */}
 
       <g opacity={isMayor || seen(e.villager.x, e.villager.y) ? 1 : 0}>
         <circle cx={e.villager.x} cy={e.villager.y} r={2.4} fill="#5ab0f0" stroke="#123a5a" strokeWidth={0.5} />
@@ -1573,10 +1570,6 @@ function App() {
     </div>
   );
 }
-
-// ============================================================
-// Lancement (signalé à l'écran de chargement)
-// ============================================================
 
 if (window.__ronmStage) window.__ronmStage(95, "Lancement du village…");
 ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
