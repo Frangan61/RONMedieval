@@ -90,11 +90,24 @@ const TOWN = { x: 240, y: 240 };
 const FORGE = { x: 270, y: 273 };
 const GOB_SPAWN = { x: 474, y: 150 }; // depuis la montagne
 
-// Parcelles constructibles autour du village (cadrillages en pointillés sur la carte).
-const PARCEL_SPOTS = [
-  { x: 226, y: 214 }, { x: 240, y: 206 }, { x: 254, y: 214 }, { x: 266, y: 212 },
-  { x: 222, y: 230 }, { x: 268, y: 230 }, { x: 226, y: 246 }, { x: 254, y: 246 },
-  { x: 240, y: 258 }, { x: 214, y: 214 }, { x: 204, y: 196 }, { x: 276, y: 258 },
+// Zone du village : cercle de 14 cases de diamètre (rayon 70) autour de la mairie.
+// Les bâtiments "villageois" doivent y être placés ; d'autres peuvent sortir de l'enceinte.
+const VILLAGE_R = 70;
+const INSIDE_VILLAGE: Set<string> = new Set(["maison", "champ", "taverne1", "taverne2"]);
+
+// Muraille : cercle autour du village, 4 portes (nord, est, sud, ouest).
+const GATE_HALF_DEG = 5; // demi-largeur d'une porte, en degrés d'arc
+function arcPath(a1Deg: number, a2Deg: number): string {
+  const D = Math.PI / 180;
+  const p = (a: number) => ({ x: TOWN.x + VILLAGE_R * Math.cos(a), y: TOWN.y + VILLAGE_R * Math.sin(a) });
+  const s = p(a1Deg * D), e = p(a2Deg * D);
+  return `M ${s.x.toFixed(1)} ${s.y.toFixed(1)} A ${VILLAGE_R} ${VILLAGE_R} 0 0 1 ${e.x.toFixed(1)} ${e.y.toFixed(1)}`;
+}
+const WALL_ARCS = [
+  arcPath(-90 + GATE_HALF_DEG, -GATE_HALF_DEG),   // nord-est, entre les portes N et E
+  arcPath(GATE_HALF_DEG, 90 - GATE_HALF_DEG),     // sud-est, entre les portes E et S
+  arcPath(90 + GATE_HALF_DEG, 180 - GATE_HALF_DEG), // sud-ouest, entre les portes S et O
+  arcPath(180 + GATE_HALF_DEG, 270 - GATE_HALF_DEG), // nord-ouest, entre les portes O et N
 ];
 
 // Terrain : montagne (nord-est) et rivière (traverse le sud)
@@ -106,7 +119,8 @@ const CHEST_CAP = 120;  // coffre personnel, à la mairie
 const SPEED_WALK = 24;      // unités / heure de jeu (carte 480 : traverser prend ~20 h de jeu)
 const ENERGY_WORK = 15;     // /h en récolte
 const ENERGY_TRAVEL = 6;    // /h en déplacement
-const ENERGY_REST = 25;     // /h au repos
+const REST_RATE_TOWN = 0.5;      // énergie regagnée / min à la mairie
+const REST_RATE_TAVERNE = [0, 1.2, 2]; // énergie regagnée / min selon le niveau de taverne (0 = pas de taverne)
 const WAVE_WARN = 1440 + 14 * 60;   // jour 2, 14h00
 const WAVE_START = 1440 + 20 * 60;  // jour 2, 20h00
 const VICTORY_AT = 3 * 1440;        // fin du jour 3
@@ -118,13 +132,16 @@ const CHAT_COOLDOWN = 60;
 const REVEAL_RADIUS = 13;
 const LOCAL_SIGHT = 20; // on ne voit les gisements et autels qu'autour de son personnage (aucune icône sur la carte)
 
-type BuildingId = "champ" | "atelier1" | "atelier2" | "maison";
+type BuildingId = "champ" | "atelier1" | "atelier2" | "maison" | "taverne1" | "taverne2" | "muraille";
 
 const BUILDINGS: Record<BuildingId, { label: string; icon: string; need: Record<string, number>; buildMin: number; gain: string }> = {
   champ: { label: "Champ de blé", icon: "🌾", need: { bois: 60, ble: 20 }, buildMin: 240, gain: "Nourriture renouvelable (20 blé = semences)" },
   atelier1: { label: "Atelier de bûcheron (niv. 1)", icon: "🪓", need: { bois: 100, pierre: 40 }, buildMin: 120, gain: "+25% de récolte de bois" },
   atelier2: { label: "Atelier de bûcheron (niv. 2)", icon: "🪓", need: { bois: 220, pierre: 120 }, buildMin: 240, gain: "+55% de récolte de bois (remplace le niv. 1)" },
   maison: { label: "Maison", icon: "🏠", need: { bois: 30, pierre: 10 }, buildMin: 90, gain: "+5 habitants : le village grandit" },
+  taverne1: { label: "Taverne (niv. 1)", icon: "🍺", need: { bois: 80, pierre: 30 }, buildMin: 180, gain: "Repos à la taverne : ~2× plus d'énergie qu'à la mairie" },
+  taverne2: { label: "Taverne (niv. 2)", icon: "🍺", need: { bois: 160, pierre: 80 }, buildMin: 240, gain: "Repos à la taverne : ~4× plus d'énergie qu'à la mairie" },
+  muraille: { label: "Muraille du village", icon: "🧱", need: { pierre: 300, bois: 60 }, buildMin: 480, gain: "Fait le tour du village avec 4 portes (N, E, S, O) : la horde ralentit pour les contourner" },
 };
 
 type CraftRecipe = "gourdin" | "lingotFer" | "epeeFer";
@@ -172,8 +189,9 @@ type Engine = {
   nodes: ResourceNode[];
   clan: Inv;
   atelierLevel: number;
-  directive: null | { bld: BuildingId; parcel: number; endsAt: number };
-  parcels: { x: number; y: number; built: BuildingId | null }[];
+  taverneLevel: number;
+  directive: null | { bld: BuildingId; x: number; y: number; endsAt: number };
+  builds: { bld: BuildingId; x: number; y: number }[];
   pictos: Picto[];
   chat: ChatMsg[];
   lastVillagerMsg: number;
@@ -191,7 +209,7 @@ const skillLevel = (xp: number) => Math.min(MAX_SKILL, Math.floor(xp / XP_PER_LE
 
 function newEngine(): Engine {
   const revealed = new Set<string>();
-  // Le village est connu dès le départ (mairie, forge, parcelles proches)
+  // Le village est connu dès le départ (mairie, forge, alentours)
   for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) {
     if (Math.hypot(i * 10 + 5 - TOWN.x, j * 10 + 5 - TOWN.y) < 32) revealed.add(`${i},${j}`);
   }
@@ -214,12 +232,13 @@ function newEngine(): Engine {
     nodes: genNodes(),
     clan,
     atelierLevel: 0,
+    taverneLevel: 0,
     directive: null,
-    parcels: PARCEL_SPOTS.map((p) => ({ x: p.x, y: p.y, built: null as BuildingId | null })),
+    builds: [],
     pictos: [],
     chat: [{
       id: 1, from: "systeme", at: 8 * 60,
-      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit sur les parcelles libres. La horde attaquera le jour 2 à 20h00.",
+      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne) ou un peu plus loin (atelier), et peut bâtir une muraille à 4 portes. La horde attaquera le jour 2 à 20h00.",
     }],
     lastVillagerMsg: -9999,
     goblins: [],
@@ -343,6 +362,8 @@ function moveToward(pos: { x: number; y: number }, tx: number, ty: number, dtMin
 function stepVillager(e: Engine, dtMin: number) {
   const v = e.villager;
   const t = v.task;
+  // Énergie à 0 : épuisé. Toutes les actions continuent, mais 3× plus lentement.
+  const dt = v.energy <= 0 ? dtMin / 3 : dtMin;
 
   for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) {
     if (dist(v.x, v.y, i * 10 + 5, j * 10 + 5) < REVEAL_RADIUS) e.revealed.add(`${i},${j}`);
@@ -351,14 +372,21 @@ function stepVillager(e: Engine, dtMin: number) {
   if (t.kind === "idle") { if (!isSticky(v.status)) v.status = "Inactif. Touchez la carte, puis ACTION."; return; }
 
   if (t.kind === "rest") {
-    if (dist(v.x, v.y, TOWN.x, TOWN.y) > 3) {
-      moveToward(v, TOWN.x, TOWN.y, dtMin);
+    // Repos à la taverne si le village en a une (récupération plus rapide), sinon à la mairie.
+    const tavern = e.taverneLevel > 0 ? e.builds.find((b) => b.bld === "taverne1" || b.bld === "taverne2") : null;
+    const tx = tavern ? tavern.x : TOWN.x;
+    const ty = tavern ? tavern.y : TOWN.y;
+    if (dist(v.x, v.y, tx, ty) > 4) {
+      moveToward(v, tx, ty, dtMin);
       v.energy = Math.max(0, v.energy - (ENERGY_TRAVEL / 60) * dtMin);
-      v.status = "Retour à la mairie...";
+      v.status = tavern ? "En route vers la taverne pour se reposer..." : "Retour à la mairie...";
     } else {
-      v.energy = Math.min(100, v.energy + (ENERGY_REST / 60) * dtMin);
+      const rate = tavern ? REST_RATE_TAVERNE[e.taverneLevel] : REST_RATE_TOWN;
+      v.energy = Math.min(100, v.energy + rate * dtMin);
       v.hp = Math.min(100, v.hp + (8 / 60) * dtMin);
-      v.status = "Repos à la mairie (énergie et santé remontent).";
+      v.status = tavern
+        ? `Repos à la taverne (niv. ${e.taverneLevel}) : +${rate} énergie/min.`
+        : "Repos à la mairie : +0,5 énergie/min. Une taverne récupérera plus vite.";
     }
     return;
   }
@@ -379,7 +407,7 @@ function stepVillager(e: Engine, dtMin: number) {
   if (t.kind === "gotoPath") {
     const wp = t.pts[0];
     if (!wp) { v.task = { kind: "idle" }; v.status = "Arrivé."; return; }
-    const arrived = moveToward(v, wp.x, wp.y, dtMin);
+    const arrived = moveToward(v, wp.x, wp.y, dt);
     v.energy = Math.max(0, v.energy - (ENERGY_TRAVEL / 60) * dtMin);
     if (arrived) {
       const rest = t.pts.slice(1);
@@ -406,13 +434,13 @@ function stepVillager(e: Engine, dtMin: number) {
 
   const needMove = t.kind !== "gather" || dist(v.x, v.y, tx, ty) > 4;
   if (needMove) {
-    const arrived = moveToward(v, tx, ty, dtMin);
+    const arrived = moveToward(v, tx, ty, dt);
     v.energy = Math.max(0, v.energy - (ENERGY_TRAVEL / 60) * dtMin);
 
     if (t.kind === "fight") {
       const g = e.goblins.find((g) => g.id === (t as any).goblinId)!;
       if (dist(v.x, v.y, g.x, g.y) < 5) {
-        g.hp -= (dpsOf(v.weapon) / 60) * dtMin;
+        g.hp -= (dpsOf(v.weapon) / 60) * dt;
         v.hp -= (6 / 60) * dtMin;
         v.status = "Combat au corps à corps !";
         if (g.hp <= 0) {
@@ -425,7 +453,7 @@ function stepVillager(e: Engine, dtMin: number) {
             pushLog(e, "🎉 La horde a été repoussée ! Le village est sauf... pour cette fois.");
           }
         }
-        if (v.energy <= 0) { v.task = { kind: "idle" }; v.status = "Épuisé en plein combat !"; }
+        if (v.energy <= 0 && !isSticky(v.status)) v.status = "Actions ralenties (énergie à 0) : combat au ralenti.";
         return;
       }
     }
@@ -440,14 +468,13 @@ function stepVillager(e: Engine, dtMin: number) {
       v.status = `${n.label} épuisé ! Passez au suivant.`;
       return;
     }
-    if (v.energy < 10) { v.task = { kind: "idle" }; v.status = "Épuisé ! Il faut se reposer."; return; }
     if (invTotal(v.inv) >= CARRY_CAP) {
       v.task = { kind: "idle" };
       v.status = "Inventaire PLEIN (10) ! Retournez à la mairie déposer.";
       return;
     }
     const rate = skillRate(n.kind, v.xp[n.kind], e);
-    const gain = (rate / 60) * dtMin;
+    const gain = (rate / 60) * dt;
     const space = CARRY_CAP - invTotal(v.inv);
     let applied = Math.min(gain, space, n.stock);
     if (space - applied < 1e-6) applied = space; // pas de poussière de virgule flottante : le sac se remplit à 10 pile
@@ -463,9 +490,8 @@ function stepVillager(e: Engine, dtMin: number) {
     } else if (invTotal(v.inv) >= CARRY_CAP) {
       v.task = { kind: "idle" };
       v.status = "Inventaire PLEIN (10) ! Retournez à la mairie déposer.";
-    } else if (v.energy <= 0) {
-      v.task = { kind: "idle" };
-      v.status = "Épuisé ! Il faut se reposer.";
+    } else if (v.energy <= 0 && !isSticky(v.status)) {
+      v.status = "Actions ralenties (énergie à 0) : repos possible à la mairie ou à la taverne.";
     }
   }
 }
@@ -562,18 +588,34 @@ function stepMayor(e: Engine, dtMin: number) {
   // Le maire reste à la mairie : pas de déplacement.
   if (e.directive && e.clock >= e.directive.endsAt) {
     const def = BUILDINGS[e.directive.bld];
-    const p = e.parcels[e.directive.parcel];
-    p.built = e.directive.bld;
-    if (e.directive.bld === "champ") {
-      e.nodes.push({ id: `champ-${e.nextId++}`, label: "Champ du village", kind: "ble", x: p.x, y: p.y, stock: 150, maxStock: 150, icon: "🌾", regen: 8 });
+    const b = { bld: e.directive.bld, x: e.directive.x, y: e.directive.y };
+    if (b.bld === "champ") {
+      e.builds.push(b);
+      e.nodes.push({ id: `champ-${e.nextId++}`, label: "Champ du village", kind: "ble", x: b.x, y: b.y, stock: 150, maxStock: 150, icon: "🌾", regen: 8 });
       pushLog(e, "🌱 Le champ de blé du village est planté ! Il repousse en continu.");
-    } else if (e.directive.bld === "atelier1") {
+    } else if (b.bld === "atelier1") {
+      e.builds.push(b);
       e.atelierLevel = 1;
       pushLog(e, `🏗️ ${def.label} terminé ! ${def.gain}.`);
-    } else if (e.directive.bld === "atelier2") {
+    } else if (b.bld === "atelier2") {
+      e.builds.push(b);
       e.atelierLevel = 2;
       pushLog(e, `🏗️ ${def.label} terminé ! ${def.gain}.`);
+    } else if (b.bld === "taverne1") {
+      e.builds.push(b);
+      e.taverneLevel = 1;
+      pushLog(e, `🍺 ${def.label} ouverte ! ${def.gain}.`);
+    } else if (b.bld === "taverne2") {
+      // Amélioration : la taverne de niv. 1 devient une taverne de niv. 2.
+      const i = e.builds.findIndex((x) => x.bld === "taverne1" || x.bld === "taverne2");
+      if (i >= 0) e.builds[i] = b; else e.builds.push(b);
+      e.taverneLevel = 2;
+      pushLog(e, `🍺 ${def.label} ouverte ! ${def.gain}.`);
+    } else if (b.bld === "muraille") {
+      e.builds.push(b);
+      pushLog(e, "🧱 La muraille fait le tour du village : 4 portes, la horde ralentit !");
     } else {
+      e.builds.push(b);
       pushLog(e, `🏠 Une nouvelle maison est achevée ! ${def.gain}.`);
     }
     e.directive = null;
@@ -582,13 +624,16 @@ function stepMayor(e: Engine, dtMin: number) {
 
 function stepGoblins(e: Engine, dtMin: number) {
   const v = e.villager;
+  // Muraille construite : la horde doit contourner pour trouver les 4 portes, elle avance deux fois moins vite.
+  const wall = e.builds.some((b) => b.bld === "muraille");
+  const gSpeed = wall ? SPEED_WALK * 0.5 : SPEED_WALK;
   for (const g of e.goblins) {
     if (v.hp > 0 && dist(g.x, g.y, v.x, v.y) < 5) {
       v.hp -= (6 / 60) * dtMin;
       continue;
     }
     if (dist(g.x, g.y, TOWN.x, TOWN.y) > 4) {
-      moveToward(g, TOWN.x, TOWN.y, dtMin);
+      moveToward(g, TOWN.x, TOWN.y, dtMin, gSpeed);
     } else {
       e.mayor.hp -= (12 / 60) * dtMin;
       e.mayor.status = "⚠️ Sous attaque à la mairie !";
@@ -641,8 +686,14 @@ function contextAction(e: Engine): CtxAction {
       best = { kind: "depositMenu", label: `Déposer (${Math.floor(invTotal(v.inv))}) : choix dans Perso` };
     } else {
       bestD = dist(v.x, v.y, TOWN.x, TOWN.y);
-      best = { kind: "rest", label: "Se reposer à la mairie" };
+      best = { kind: "rest", label: e.taverneLevel > 0 ? "Se reposer (à la taverne, + rapide)" : "Se reposer à la mairie" };
     }
+  }
+  // Taverne : repos rapide si on est à côté
+  const tavern = e.taverneLevel > 0 ? e.builds.find((b) => b.bld === "taverne1" || b.bld === "taverne2") : null;
+  if (tavern && dist(v.x, v.y, tavern.x, tavern.y) < 5 && dist(v.x, v.y, tavern.x, tavern.y) < bestD) {
+    bestD = dist(v.x, v.y, tavern.x, tavern.y);
+    best = { kind: "rest", label: `Se reposer à la taverne (niv. ${e.taverneLevel})` };
   }
   // Autels
   for (const a of ALTARS) {
@@ -770,40 +821,47 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         <text x={FORGE.x} y={FORGE.y + 7.6} textAnchor="middle" fontSize={3} fill="#d8c8b0">Forge</text>
       </g>
 
-      {/* Parcelles constructibles : cadrillage en pointillés si libre, bâtiment sinon */}
-      {e.parcels.map((p, idx) => {
-        const vis = !!full || e.revealed.has(tileKey(p.x, p.y));
+      {/* Zone du village : cercle de 14 cases de diamètre autour de la mairie */}
+      <g opacity={full || e.revealed.has(tileKey(TOWN.x, TOWN.y)) ? 1 : 0}>
+        <circle cx={TOWN.x} cy={TOWN.y} r={VILLAGE_R} fill="none" stroke="#e8d9a0" strokeWidth={0.35} strokeDasharray="2 2.4" opacity={0.4} />
+      </g>
+
+      {/* Muraille : cercle de pierre avec 4 portes (nord, est, sud, ouest) */}
+      {e.builds.some((b) => b.bld === "muraille") && (
+        <g opacity={full || e.revealed.has(tileKey(TOWN.x, TOWN.y)) ? 1 : 0}>
+          {WALL_ARCS.map((d, i) => (
+            <path key={`w${i}`} d={d} fill="none" stroke="#8b9098" strokeWidth={2.2} strokeLinecap="round" />
+          ))}
+          {[0, 90, 180, 270].map((deg) => {
+            const D = Math.PI / 180;
+            const gx = TOWN.x + VILLAGE_R * Math.cos(deg * D);
+            const gy = TOWN.y + VILLAGE_R * Math.sin(deg * D);
+            return <text key={`g${deg}`} x={gx} y={gy + 1.6} textAnchor="middle" fontSize={3.4} fill="#e8d9a0">▤</text>;
+          })}
+        </g>
+      )}
+
+      {/* Bâtiments placés par le maire (construction libre) */}
+      {e.builds.map((b, idx) => {
+        const vis = !!full || e.revealed.has(tileKey(b.x, b.y));
         if (!vis) return null;
-        if (!p.built) {
+        if (b.bld === "champ") {
           return (
-            <g key={`p${idx}`}>
-              <rect x={p.x - 4} y={p.y - 3.5} width={8} height={7} rx={0.6}
-                fill={pendingBuild ? "rgba(240,192,64,0.14)" : "none"}
-                stroke={pendingBuild ? "#f0c040" : "#e8d9a0"} strokeWidth={pendingBuild ? 0.7 : 0.45}
-                strokeDasharray="1.4 1.1" opacity={0.85} />
-              {pendingBuild && (
-                <text x={p.x} y={p.y + 2} textAnchor="middle" fontSize={5} fill="#f0c040">+</text>
-              )}
-            </g>
-          );
-        }
-        if (p.built === "champ") {
-          return (
-            <g key={`p${idx}`}>
-              <rect x={p.x - 5.5} y={p.y - 4} width={11} height={8} fill="#8a6a45" stroke="#5f482c" strokeWidth={0.4} />
+            <g key={`b${idx}`}>
+              <rect x={b.x - 5.5} y={b.y - 4} width={11} height={8} fill="#8a6a45" stroke="#5f482c" strokeWidth={0.4} />
               {[0, 1, 2, 3].map((i) => (
-                <line key={i} x1={p.x - 5.5} y1={p.y - 2.8 + i * 2} x2={p.x + 5.5} y2={p.y - 2.8 + i * 2} stroke="#a8804f" strokeWidth={0.35} />
+                <line key={i} x1={b.x - 5.5} y1={b.y - 2.8 + i * 2} x2={b.x + 5.5} y2={b.y - 2.8 + i * 2} stroke="#a8804f" strokeWidth={0.35} />
               ))}
-              <text x={p.x} y={p.y - 5} textAnchor="middle" fontSize={2.8} fill="#e8d9a0">Champ</text>
+              <text x={b.x} y={b.y - 5} textAnchor="middle" fontSize={2.8} fill="#e8d9a0">Champ</text>
             </g>
           );
         }
         return (
-          <g key={`p${idx}`}>
-            <rect x={p.x - 4} y={p.y - 3.5} width={8} height={7} rx={0.8}
-              fill={p.built === "maison" ? "#8a6d3b" : "#6b5a48"} stroke="#3f3626" strokeWidth={0.5} />
-            <line x1={p.x - 4} y1={p.y - 1} x2={p.x + 4} y2={p.y - 1} stroke="#5f4d33" strokeWidth={0.4} />
-            <text x={p.x} y={p.y + 2.6} textAnchor="middle" fontSize={4}>{BUILDINGS[p.built].icon}</text>
+          <g key={`b${idx}`}>
+            <rect x={b.x - 4} y={b.y - 3.5} width={8} height={7} rx={0.8}
+              fill={b.bld === "maison" ? "#8a6d3b" : b.bld === "taverne1" || b.bld === "taverne2" ? "#7a4a35" : "#6b5a48"} stroke="#3f3626" strokeWidth={0.5} />
+            <line x1={b.x - 4} y1={b.y - 1} x2={b.x + 4} y2={b.y - 1} stroke="#5f4d33" strokeWidth={0.4} />
+            <text x={b.x} y={b.y + 2.6} textAnchor="middle" fontSize={4}>{BUILDINGS[b.bld].icon}</text>
           </g>
         );
       })}
@@ -1000,12 +1058,12 @@ function MayorStatusCard({ e }: { e: Engine }) {
       <Bar label="Vie du maire (sa mort = fin de partie)" value={m.hp} max={250} color="#f0c040" />
       <div className="mt-2 text-xs text-white/80">{m.status}</div>
       <div className="mt-1 text-xs font-semibold text-fuchsia-300">Salaire accumulé (bloqué) : {m.premiumLocked.toFixed(2)} 💎</div>
-      <div className="mt-1 text-[11px] text-white/50">Le maire reste à la mairie : il dirige, construit sur les parcelles et finance avec le coffre de clan. Il marque ses découvertes (et celles du villageois) avec des pictogrammes depuis l'onglet 🗺️ Carte.</div>
+      <div className="mt-1 text-[11px] text-white/50">Le maire reste à la mairie : il dirige, construit librement autour du village (📜 Ordres, coffre de clan) et peut bâtir la muraille à 4 portes. Il marque ses découvertes (et celles du villageois) avec des pictogrammes depuis l'onglet 🗺️ Carte.</div>
     </Card>
   );
 }
 
-function BuildCard({ e, act, pendingBuild, cancelBuild, selectedParcel, clearParcel }: { e: Engine; act: (a: string, payload?: any) => void; pendingBuild: BuildingId | null; cancelBuild: () => void; selectedParcel: number | null; clearParcel: () => void }) {
+function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: string, payload?: any) => void; pendingBuild: BuildingId | null; cancelBuild: () => void }) {
   if (e.directive) {
     const def = BUILDINGS[e.directive.bld];
     const rest = Math.max(0, Math.ceil(e.directive.endsAt - e.clock));
@@ -1018,46 +1076,32 @@ function BuildCard({ e, act, pendingBuild, cancelBuild, selectedParcel, clearPar
   }
   if (pendingBuild) {
     const def = BUILDINGS[pendingBuild];
+    const inside = INSIDE_VILLAGE.has(pendingBuild);
     return (
       <Card title="Placement du bâtiment" tone="amber">
-        <div className="text-xs">Touchez une <b>parcelle libre</b> (cadrillage en pointillés) pour y construire : <b>{def.label}</b>.</div>
+        <div className="text-xs">Touchez la carte pour placer : <b>{def.label}</b>.</div>
+        <div className="mt-1 text-[11px] text-white/60">
+          {pendingBuild === "muraille"
+            ? "La muraille fait automatiquement le tour du village (cercle en pointillés) avec ses 4 portes : touchez n'importe où pour la lancer."
+            : inside
+              ? "Ce bâtiment doit être dans l'enceinte du village : à l'intérieur du cercle en pointillés autour de la mairie."
+              : "Ce bâtiment peut être placé même en dehors du village (pensez à le mettre près des forêts pour l'atelier)."}
+        </div>
         <button className="mt-2 w-full rounded-lg bg-red-900/60 px-3 py-2 text-[11px] text-white active:bg-red-800" onClick={cancelBuild}>Annuler</button>
       </Card>
     );
   }
-  if (selectedParcel != null) {
-    const p = e.parcels[selectedParcel];
-    if (!p || p.built) { clearParcel(); }
-    else {
-      const buildable = (Object.keys(BUILDINGS) as BuildingId[]).filter((id) =>
-        id === "atelier1" ? e.atelierLevel === 0 : id === "atelier2" ? e.atelierLevel === 1 : true
-      );
-      return (
-        <Card title={`Parcelle choisie (${Math.round(p.x)} ; ${Math.round(p.y)})`} tone="amber">
-          <div className="mb-2 text-[11px] text-white/50">Que construire ici ? Les ressources sont prises dans le coffre de clan.</div>
-          {buildable.map((id) => {
-            const def = BUILDINGS[id];
-            const can = (Object.keys(def.need) as ResKey[]).every((k) => e.clan[k] >= def.need[k]);
-            return (
-              <button key={id} disabled={!can}
-                className="mb-2 w-full rounded-lg bg-emerald-800/70 px-3 py-3 text-left text-xs text-white active:bg-emerald-700 disabled:opacity-40"
-                onClick={() => act("startBuild", { bld: id, parcel: selectedParcel })}>
-                {def.icon} {def.label}<br />
-                <span className="text-white/60">{(Object.keys(def.need) as ResKey[]).map((k) => `${def.need[k]} ${RES[k].label.toLowerCase()}`).join(" + ")} · {def.buildMin / 60} h de jeu · {def.gain}</span>
-              </button>
-            );
-          })}
-          <button className="w-full rounded-lg bg-red-900/60 px-3 py-2 text-[11px] text-white active:bg-red-800" onClick={clearParcel}>Annuler le choix de parcelle</button>
-        </Card>
-      );
-    }
-  }
   const buildable = (Object.keys(BUILDINGS) as BuildingId[]).filter((id) =>
-    id === "atelier1" ? e.atelierLevel === 0 : id === "atelier2" ? e.atelierLevel === 1 : true
+    id === "atelier1" ? e.atelierLevel === 0
+      : id === "atelier2" ? e.atelierLevel === 1
+        : id === "taverne1" ? e.taverneLevel === 0
+          : id === "taverne2" ? e.taverneLevel === 1
+            : id === "muraille" ? !e.builds.some((b) => b.bld === "muraille")
+              : true
   );
   return (
-    <Card title="Construire sur une parcelle (maire)">
-      <div className="mb-2 text-[11px] text-white/50">Les ressources sont prises dans le coffre de clan. Choisissez un bâtiment, puis touchez une parcelle libre sur la carte.</div>
+    <Card title="Construire (maire) : placement libre">
+      <div className="mb-2 text-[11px] text-white/50">Les ressources sont prises dans le coffre de clan. Choisissez un bâtiment, puis touchez la carte pour le placer où vous voulez.</div>
       {buildable.map((id) => {
         const def = BUILDINGS[id];
         const can = (Object.keys(def.need) as ResKey[]).every((k) => e.clan[k] >= def.need[k]);
@@ -1189,7 +1233,7 @@ function App() {
   const [role, setRole] = useState<"villageois" | "maire">("villageois");
   const [pendingPicto, setPendingPicto] = useState<string | null>(null);
   const [pendingBuild, setPendingBuild] = useState<BuildingId | null>(null);
-  const [selectedParcel, setSelectedParcel] = useState<number | null>(null);
+
   const [started, setStarted] = useState(false);
   const [modal, setModal] = useState<string | null>(null);
 
@@ -1272,22 +1316,6 @@ function App() {
         setModal(null);
         break;
       }
-      case "startBuild": {
-        const { bld, parcel } = payload as { bld: BuildingId; parcel: number };
-        if (eng.directive || !eng.parcels[parcel] || eng.parcels[parcel].built) break;
-        const def = BUILDINGS[bld];
-        const missing = (Object.keys(def.need) as ResKey[]).filter((k) => eng.clan[k] < def.need[k]);
-        if (missing.length > 0) {
-          m.status = `Il manque au coffre de clan : ${missing.map((k) => `${def.need[k] - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
-          break;
-        }
-        (Object.keys(def.need) as ResKey[]).forEach((k) => { eng.clan[k] -= def.need[k]; });
-        eng.directive = { bld, parcel, endsAt: eng.clock + def.buildMin };
-        setSelectedParcel(null);
-        setModal(null);
-        pushChat(eng, "systeme", `🏗️ Chantier lancé : ${def.label} (${def.buildMin / 60} h de jeu).`);
-        break;
-      }
       case "mayorMsg": pushChat(eng, "maire", payload); break;
     }
   };
@@ -1301,25 +1329,16 @@ function App() {
     v.task = { kind: "craft", recipe: r, endsAt: eng.clock + c.minutes };
   };
 
-  // Le maire touche une parcelle libre : ouvre le choix de construction pour cette parcelle.
-  const tapParcel = (eng: Engine, x: number, y: number): boolean => {
-    const idx = eng.parcels.findIndex((p) => !p.built && dist(x, y, p.x, p.y) < 8);
-    if (idx < 0) return false;
-    setSelectedParcel(idx);
-    setModal("ordres");
-    eng.mayor.status = "Parcelle choisie : choisissez la construction.";
-    return true;
-  };
-
-  // Pose le bâtiment en attente sur la parcelle libre visée (vue principale ou Carte).
+  // Placement libre : le maire pose le bâtiment en attente où il veut (vue principale ou Carte).
+  // Règle : les bâtiments du village doivent rester dans le cercle ; d'autres peuvent sortir.
   const placeBuild = (eng: Engine, x: number, y: number) => {
     if (!pendingBuild) return;
     const m = eng.mayor;
-    const idx = eng.parcels.findIndex((p) => !p.built && dist(x, y, p.x, p.y) < 8);
-    if (idx < 0) {
-      m.status = "Aucune parcelle libre ici — visez les cadrillages en pointillés.";
+    if (INSIDE_VILLAGE.has(pendingBuild) && dist(x, y, TOWN.x, TOWN.y) > VILLAGE_R) {
+      m.status = "Ce bâtiment doit être dans l'enceinte du village : à l'intérieur du cercle en pointillés.";
       return;
     }
+    if (pendingBuild === "muraille") { x = TOWN.x; y = TOWN.y; } // la muraille fait le tour du village
     const def = BUILDINGS[pendingBuild];
     const missing = (Object.keys(def.need) as ResKey[]).filter((k) => eng.clan[k] < def.need[k]);
     if (missing.length > 0) {
@@ -1327,12 +1346,12 @@ function App() {
       return;
     }
     (Object.keys(def.need) as ResKey[]).forEach((k) => { eng.clan[k] -= def.need[k]; });
-    eng.directive = { bld: pendingBuild, parcel: idx, endsAt: eng.clock + def.buildMin };
+    eng.directive = { bld: pendingBuild, x, y, endsAt: eng.clock + def.buildMin };
     setPendingBuild(null);
     pushChat(eng, "systeme", `🏗️ Chantier lancé : ${def.label} (${def.buildMin / 60} h de jeu).`);
   };
 
-  // Clics sur la Carte du maire (vue complète) : pictogramme, construction, ou choix de parcelle.
+  // Clics sur la Carte du maire (vue complète) : pictogramme ou construction.
   const carteClick = (x: number, y: number) => {
     const eng = engineRef.current;
     if (pendingBuild) { placeBuild(eng, x, y); return; }
@@ -1342,7 +1361,6 @@ function App() {
       pushChat(eng, "systeme", "📍 Le maire a placé un pictogramme sur la carte.");
       return;
     }
-    tapParcel(eng, x, y);
   };
 
   const onMapClick = (x: number, y: number) => {
@@ -1359,7 +1377,7 @@ function App() {
         pushChat(eng, "systeme", "📍 Le maire a placé un pictogramme sur la carte.");
         return;
       }
-      if (!tapParcel(eng, x, y)) m.status = "Touchez une parcelle pointillée pour construire.";
+      m.status = "Choisissez une construction dans 📜 Ordres, puis touchez la carte pour la placer.";
     } else {
       const v = eng.villager;
       if (v.hp <= 0) return;
@@ -1381,7 +1399,7 @@ function App() {
 
 
 
-  const switchRole = (r: "villageois" | "maire") => { setRole(r); setModal(null); setPendingBuild(null); setPendingPicto(null); setSelectedParcel(null); };
+  const switchRole = (r: "villageois" | "maire") => { setRole(r); setModal(null); setPendingBuild(null); setPendingPicto(null); };
 
   return (
     <div className="flex h-[100dvh] justify-center bg-black">
@@ -1390,7 +1408,7 @@ function App() {
         <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-black/50 px-3 py-2">
           <div className="min-w-0">
             <div className="truncate text-sm font-bold">⚔️ Ready or Not Medieval</div>
-            <div className="text-[10px] text-white/60">{clockLabel(e.clock)} · Pop. {2 + e.parcels.filter((p) => p.built === "maison").length * 5} · fin du jour 3 = victoire</div>
+            <div className="text-[10px] text-white/60">{clockLabel(e.clock)} · Pop. {2 + e.builds.filter((b) => b.bld === "maison").length * 5} · fin du jour 3 = victoire</div>
           </div>
           <select
             className="rounded-lg bg-white/10 px-2 py-1.5 text-[11px]"
@@ -1435,11 +1453,11 @@ function App() {
                 {ctx.kind === "none" ? ctx.label : `▶ ${ctx.label}`}
               </button>
               <button className="rounded-xl bg-white/10 px-4 text-sm active:bg-white/20" onClick={() => act("stop")}>✋</button>
-              <button className="rounded-xl bg-emerald-800/70 px-4 text-sm active:bg-emerald-700 disabled:opacity-40" disabled={dist(e.villager.x, e.villager.y, TOWN.x, TOWN.y) >= 5} onClick={() => act("rest")}>😴</button>
+              <button className="rounded-xl bg-emerald-800/70 px-4 text-sm active:bg-emerald-700 disabled:opacity-40" disabled={dist(e.villager.x, e.villager.y, TOWN.x, TOWN.y) >= 5 && !e.builds.some((b) => (b.bld === "taverne1" || b.bld === "taverne2") && dist(e.villager.x, e.villager.y, b.x, b.y) < 5)} onClick={() => act("rest")}>😴</button>
             </div>
           ) : (
             <div className="flex items-center justify-between px-1 py-1.5 text-[11px] text-white/60">
-              <span>{pendingBuild ? "Touchez une parcelle libre pour construire" : pendingPicto ? `Touchez la carte pour placer ${pendingPicto}` : "Touchez une parcelle pointillée pour construire (ou ouvrez 📜 Ordres)"}</span>
+              <span>{pendingBuild ? "Touchez la carte pour placer le bâtiment" : pendingPicto ? `Touchez la carte pour placer ${pendingPicto}` : "📜 Ordres : choisissez une construction, puis touchez la carte"}</span>
               {(pendingPicto || pendingBuild) && <button className="rounded bg-white/10 px-2 py-1 text-white/80" onClick={() => { setPendingPicto(null); setPendingBuild(null); }}>annuler</button>}
             </div>
           )}
@@ -1521,7 +1539,7 @@ function App() {
         )}
         {modal === "ordres" && (
           <Modal title="📜 Ordres du maire : constructions" onClose={() => setModal(null)}>
-            <BuildCard e={e} act={act} pendingBuild={pendingBuild} cancelBuild={() => setPendingBuild(null)} selectedParcel={selectedParcel} clearParcel={() => setSelectedParcel(null)} />
+            <BuildCard e={e} act={act} pendingBuild={pendingBuild} cancelBuild={() => setPendingBuild(null)} />
           </Modal>
         )}
         {modal === "coffre" && (
@@ -1534,7 +1552,7 @@ function App() {
             <div className="aspect-square w-full overflow-hidden rounded-lg border border-white/15 bg-black/40">
               <MapView e={e} role="maire" full onMapClick={carteClick} pendingBuild={pendingBuild} />
             </div>
-            <div className="mt-1 text-[11px] text-white/50">Touchez la carte pour y placer le pictogramme choisi, ou une parcelle libre pour y construire.</div>
+            <div className="mt-1 text-[11px] text-white/50">Touchez la carte pour y placer le pictogramme choisi, ou pour placer le bâtiment en attente (le village est le cercle en pointillés autour de la mairie).</div>
             <div className="mt-2">
               <PictoCard e={e} picto={pendingPicto} setPicto={setPendingPicto} />
             </div>
@@ -1552,10 +1570,13 @@ function App() {
                 <li>🧭 <b>Exploration case par case</b> : on ne se déplace qu'à travers les zones découvertes, plus une seule case de frontière par clic. Traverser l'inconnu est impossible ; chaque nouvelle case coûte un vrai voyage.</li>
                 <li>📱 <b>Interface</b> : des boutons en bas ouvrent des fenêtres (sac, mairie, ordres, coffre, chat) — tout tient sur l'écran, sans défilement.</li>
                 <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel ou coffre de clan (anonyme, réservé aux constructions du maire).</li>
-                <li>🏗️ <b>Parcelles constructibles</b> : autour de la mairie, des parcelles en pointillés attendent les bâtiments. Le maire choisit une construction dans 📜 Ordres (payée avec le coffre de clan), puis touche une parcelle : champ de blé, atelier de bûcheron, maisons qui font grossir le village (Pop.).</li>
+                <li>🏗️ <b>Construction libre</b> : le maire choisit un bâtiment dans 📜 Ordres (payé avec le coffre de clan), puis touche la carte pour le placer où il veut. Maisons, champ et tavernes restent dans l'enceinte du village (cercle en pointillés autour de la mairie) ; l'atelier de bûcheron peut sortir des murs, près des forêts.</li>
+                <li>🍺 <b>Tavernes</b> : se reposer à la mairie remonte l'énergie doucement ; une taverne (puis sa niveau 2) récupère l'énergie bien plus vite.</li>
+                <li>🧱 <b>Muraille</b> : le maire peut construire une muraille qui fait le tour du village (cercle de 14 cases de diamètre) avec 4 portes au nord, est, sud et ouest. La horde ralentit pour trouver les portes.</li>
+                <li>😴 <b>Épuisement</b> : à énergie 0, toutes les actions continuent mais 3× plus lentement. Repos à la mairie ou à la taverne pour récupérer.</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
                 <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
-                <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous. Il reste à la mairie et touche une <b>parcelle en pointillés</b> pour choisir ce qu'on y construit ; le coffre de clan finance.</li>
+                <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous et ses constructions. Il reste à la mairie ; le coffre de clan finance.</li>
                 <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. La horde descend de la montagne le jour 2 à 20h00. Si le maire meurt, tout le monde perd.</li>
               </ul>
               <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
