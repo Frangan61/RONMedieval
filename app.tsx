@@ -88,7 +88,13 @@ const ALTARS = [
 
 const TOWN = { x: 240, y: 240 };
 const FORGE = { x: 270, y: 273 };
-const GOB_SPAWN = { x: 474, y: 150 }; // depuis la montagne
+// Campements gobelins : apparaissent sur la carte à l'annonce (jour 2, 14h),
+// dans la montagne au nord-est. Chacun spawn sa propre troupe à 20h00.
+const GOB_CAMPS = [
+  { id: "c1", x: 452, y: 96, n: 3 },
+  { id: "c2", x: 478, y: 152, n: 2 },
+  { id: "c3", x: 414, y: 148, n: 2 },
+];
 
 // Zone du village : cercle de 14 cases de diamètre (rayon 70) autour de la mairie.
 // Les bâtiments "villageois" doivent y être placés ; d'autres peuvent sortir de l'enceinte.
@@ -321,13 +327,15 @@ function tick(e: Engine, dtMin: number) {
   // Vagues
   if (e.waveState === "none" && e.clock >= WAVE_WARN) {
     e.waveState = "warned";
-    pushLog(e, "⚠️ Une horde de gobelins attaquera le village à 20h00 ! Préparez-vous.");
-    pushChat(e, "systeme", "⚠️ Attaque de gobelins à 20h00. Le villageois doit se préparer (arme conseillée).");
+    pushLog(e, "⚠️ Des campements gobelins sont apparus dans la montagne ! Attaque à 20h00.");
+    pushChat(e, "systeme", "⚠️ Des campements gobelins sont apparus sur la carte (montagne, nord-est) : la horde attaquera à 20h00. Préparez-vous (arme conseillée).");
   }
   if (e.waveState === "warned" && e.clock >= WAVE_START) {
     e.waveState = "active";
-    e.goblins = [0, 1, 2].map((i) => ({ id: `g${i}`, x: GOB_SPAWN.x, y: GOB_SPAWN.y + i * 3, hp: 35 }));
-    pushLog(e, "🧟 Les gobelins attaquent depuis la montagne !");
+    e.goblins = GOB_CAMPS.flatMap((c, ci) =>
+      Array.from({ length: c.n }, (_, i) => ({ id: `g${ci}-${i}`, x: c.x, y: c.y + i * 3, hp: 35 }))
+    );
+    pushLog(e, "🧟 La horde quitte ses campements et descend sur le village !");
   }
 
   if (e.clock >= VICTORY_AT) {
@@ -902,8 +910,18 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         <text x={e.villager.x} y={e.villager.y - 4} textAnchor="middle" fontSize={3.6} fill="#5ab0f0">Vous</text>
       </g>
 
+      {/* Campements gobelins : visibles par tous dès l'annonce de l'attaque (même dans le brouillard) */}
+      {(e.waveState === "warned" || e.waveState === "active") && GOB_CAMPS.map((c) => (
+        <g key={c.id}>
+          <circle cx={c.x} cy={c.y} r={6} fill="none" stroke="#d05050" strokeWidth={0.5} strokeDasharray="1.4 1.1" opacity={0.8} />
+          <text x={c.x} y={c.y + 2.4} textAnchor="middle" fontSize={6}>⛺</text>
+          <text x={c.x} y={c.y + 10} textAnchor="middle" fontSize={3} fill="#e8a0a0">Camp gobelin</text>
+        </g>
+      ))}
+
+      {/* Gobelins : visibles par tous pendant l'attaque, sinon seulement de près (ou pour le maire) */}
       {e.goblins.map((g) => (
-        <g key={g.id} opacity={isMayor || seen(g.x, g.y) ? 1 : 0}>
+        <g key={g.id} opacity={isMayor || e.waveState === "active" || seen(g.x, g.y) ? 1 : 0}>
           <circle cx={g.x} cy={g.y} r={2.2} fill="#d05050" stroke="#5a2020" strokeWidth={0.5} />
           <text x={g.x} y={g.y + 1.8} textAnchor="middle" fontSize={2.6} fill="#fff">G</text>
         </g>
@@ -1708,7 +1726,7 @@ function App() {
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
                 <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
                 <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous et ses constructions. Dans 📜 Ordres, il fixe son <b>programme de construction</b> (le projet n°1 s'affiche au village avec les ressources à réunir) et donne des <b>ordres</b> (avec la raison), visibles en bandeau. Il reste à la mairie ; le coffre de clan finance.</li>
-                <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. La horde descend de la montagne le jour 2 à 20h00. Si le maire meurt, tout le monde perd.</li>
+                <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. Le jour 2 à 14h00, des <b>campements gobelins</b> apparaissent sur la carte (montagne au nord-est) : on voit d'où la horde va arriver. À 20h00, les gobelins quittent leurs camps et avancent sur la carte vers le village. Si le maire meurt, tout le monde perd.</li>
               </ul>
               <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
                 Commencer
