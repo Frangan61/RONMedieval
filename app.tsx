@@ -57,53 +57,53 @@ function genNodes(): ResourceNode[] {
       const stock = meta[kind].min + Math.floor(rnd() * (meta[kind].max - meta[kind].min));
       nodes.push({
         id: `${kind}-${nodes.length}`, label: meta[kind].label, kind,
-        x: Math.max(1, Math.min(159, cx + Math.cos(a) * rr)),
-        y: Math.max(1, Math.min(159, cy + Math.sin(a) * rr * 0.9)),
+        x: Math.max(1, Math.min(479, cx + Math.cos(a) * rr)),
+        y: Math.max(1, Math.min(479, cy + Math.sin(a) * rr * 0.9)),
         stock, maxStock: stock, icon: meta[kind].icon, regen: 0,
       });
     }
   };
   // Forêts (ouest, sud, bosquet nord)
-  cluster("bois", 24, 48, 21, 26);
-  cluster("bois", 45, 134, 14, 12);
-  cluster("bois", 77, 16, 11, 10);
+  cluster("bois", 72, 144, 63, 64);
+  cluster("bois", 135, 402, 42, 30);
+  cluster("bois", 231, 48, 33, 24);
   // Montagne nord-est : pierre
-  cluster("pierre", 128, 22, 11, 8);
-  cluster("pierre", 147, 48, 8, 6);
+  cluster("pierre", 384, 66, 33, 20);
+  cluster("pierre", 441, 144, 24, 15);
   // Montagne : veines de fer (profondes)
-  cluster("fer", 152, 16, 6, 4);
-  cluster("fer", 118, 45, 5, 3);
+  cluster("fer", 456, 48, 18, 10);
+  cluster("fer", 354, 135, 15, 8);
   // Un filon isolé au sud-ouest, loin de tout
-  cluster("fer", 13, 144, 3, 2);
+  cluster("fer", 39, 432, 9, 5);
   return nodes;
 }
 
 // Plusieurs autels des marchands, dans des directions opposées :
 // partir vers un autel ressemble à partir récolter du même côté.
 const ALTARS = [
-  { id: "a1", x: 154, y: 106 },
-  { id: "a2", x: 6, y: 70 },
-  { id: "a3", x: 70, y: 154 },
+  { id: "a1", x: 462, y: 318 },
+  { id: "a2", x: 18, y: 210 },
+  { id: "a3", x: 210, y: 462 },
 ];
 
-const TOWN = { x: 80, y: 80 };
-const FORGE = { x: 90, y: 91 };
-const GOB_SPAWN = { x: 163, y: 48 }; // depuis la montagne
+const TOWN = { x: 240, y: 240 };
+const FORGE = { x: 270, y: 273 };
+const GOB_SPAWN = { x: 474, y: 150 }; // depuis la montagne
 
 // Parcelles constructibles autour du village (cadrillages en pointillés sur la carte).
 const PARCEL_SPOTS = [
-  { x: 68, y: 70 }, { x: 80, y: 66 }, { x: 92, y: 70 }, { x: 102, y: 80 },
-  { x: 64, y: 80 }, { x: 96, y: 64 }, { x: 60, y: 92 }, { x: 104, y: 96 },
-  { x: 72, y: 96 }, { x: 84, y: 100 }, { x: 56, y: 72 }, { x: 92, y: 100 },
+  { x: 226, y: 214 }, { x: 240, y: 206 }, { x: 254, y: 214 }, { x: 266, y: 212 },
+  { x: 222, y: 230 }, { x: 268, y: 230 }, { x: 226, y: 246 }, { x: 254, y: 246 },
+  { x: 240, y: 258 }, { x: 214, y: 214 }, { x: 204, y: 196 }, { x: 276, y: 258 },
 ];
 
 // Terrain : montagne (nord-est) et rivière (traverse le sud)
-const MOUNTAIN_PATH = "M 105 0 L 141 0 L 161 13 L 163 54 L 146 77 L 122 64 L 105 29 Z";
-const RIVER_PATH = "M -4 90 C 24 96, 40 109, 64 112 C 88 115, 99 99, 122 106 C 141 112, 150 125, 164 128";
+const MOUNTAIN_PATH = "M 315 0 L 423 0 L 483 39 L 489 162 L 438 231 L 366 192 L 315 87 Z";
+const RIVER_PATH = "M -12 270 C 72 288, 120 327, 192 336 C 264 345, 297 297, 366 318 C 423 336, 450 375, 492 384";
 
 const CARRY_CAP = 10;   // ce que le personnage porte sur lui
 const CHEST_CAP = 120;  // coffre personnel, à la mairie
-const SPEED_WALK = 16;      // unités / heure de jeu (carte 160 : traverser prend ~10 h de jeu)
+const SPEED_WALK = 24;      // unités / heure de jeu (carte 480 : traverser prend ~20 h de jeu)
 const ENERGY_WORK = 15;     // /h en récolte
 const ENERGY_TRAVEL = 6;    // /h en déplacement
 const ENERGY_REST = 25;     // /h au repos
@@ -116,7 +116,7 @@ const VICTORY_BONUS_VILLAGER = 10;
 const PICTO_TTL = 1440;
 const CHAT_COOLDOWN = 60;
 const REVEAL_RADIUS = 13;
-const LOCAL_SIGHT = 15; // on ne voit les gisements et autels qu'autour de son personnage (aucune icône sur la carte)
+const LOCAL_SIGHT = 20; // on ne voit les gisements et autels qu'autour de son personnage (aucune icône sur la carte)
 
 type BuildingId = "champ" | "atelier1" | "atelier2" | "maison";
 
@@ -166,8 +166,8 @@ type Engine = {
     premiumLocked: number; downUntil: number; status: string;
   };
   mayor: {
-    x: number; y: number; hp: number; carried: Inv;
-    premiumLocked: number; paidDays: number; status: string; dest: { x: number; y: number } | null;
+    x: number; y: number; hp: number;
+    premiumLocked: number; paidDays: number; status: string;
   };
   nodes: ResourceNode[];
   clan: Inv;
@@ -191,9 +191,9 @@ const skillLevel = (xp: number) => Math.min(MAX_SKILL, Math.floor(xp / XP_PER_LE
 
 function newEngine(): Engine {
   const revealed = new Set<string>();
-  // Le village est connu dès le départ (mairie, forge)
-  for (let i = 0; i < 16; i++) for (let j = 0; j < 16; j++) {
-    if (Math.hypot(i * 10 + 5 - TOWN.x, j * 10 + 5 - TOWN.y) < 18) revealed.add(`${i},${j}`);
+  // Le village est connu dès le départ (mairie, forge, parcelles proches)
+  for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) {
+    if (Math.hypot(i * 10 + 5 - TOWN.x, j * 10 + 5 - TOWN.y) < 32) revealed.add(`${i},${j}`);
   }
   const clan = zeroInv();
   clan.ble = 20; // semences de départ, pour le futur champ
@@ -208,8 +208,8 @@ function newEngine(): Engine {
       premiumLocked: 0, downUntil: 0, status: "Prêt. Touchez la carte pour marcher, puis ACTION.",
     },
     mayor: {
-      x: TOWN.x, y: TOWN.y + 4, hp: 250, carried: zeroInv(),
-      premiumLocked: 0, paidDays: 0, status: "À la mairie.", dest: null,
+      x: TOWN.x, y: TOWN.y + 4, hp: 250,
+      premiumLocked: 0, paidDays: 0, status: "À la mairie : il dirige, construit et finance.",
     },
     nodes: genNodes(),
     clan,
@@ -344,7 +344,7 @@ function stepVillager(e: Engine, dtMin: number) {
   const v = e.villager;
   const t = v.task;
 
-  for (let i = 0; i < 16; i++) for (let j = 0; j < 16; j++) {
+  for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) {
     if (dist(v.x, v.y, i * 10 + 5, j * 10 + 5) < REVEAL_RADIUS) e.revealed.add(`${i},${j}`);
   }
 
@@ -475,7 +475,7 @@ const STICKY = ["Inventaire", "Épuisé", "épuisé", "Ressources", "Conversion"
 // Exploration progressive : on ne se déplace qu'à travers les cases connues,
 // plus AU PLUS une case de frontière au-delà. Un clic loin dans l'inconnu est
 // refusé ; chaque clic n'étend le monde connu que d'une seule case.
-const GRID = 16;
+const GRID = 48;
 const tileKeyI = (i: number, j: number) => `${i},${j}`;
 const inGrid = (i: number, j: number) => i >= 0 && i < GRID && j >= 0 && j < GRID;
 
@@ -556,17 +556,10 @@ function smoothPath(revealed: Set<string>, sx: number, sy: number, target: { x: 
 function stepMayor(e: Engine, dtMin: number) {
   const m = e.mayor;
   // Le maire explore aussi : même brouillard que le villageois sur sa vue principale.
-  for (let i = 0; i < 16; i++) for (let j = 0; j < 16; j++) {
+  for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) {
     if (dist(m.x, m.y, i * 10 + 5, j * 10 + 5) < REVEAL_RADIUS) e.revealed.add(`${i},${j}`);
   }
-  if (m.dest) {
-    if (moveToward(m, m.dest.x, m.dest.y, dtMin)) {
-      m.status = ALTARS.some((a) => dist(m.x, m.y, a.x, a.y) < 5) ? "À un autel des marchands." : "Arrivé.";
-      m.dest = null;
-    } else {
-      m.status = "En promenade...";
-    }
-  }
+  // Le maire reste à la mairie : pas de déplacement.
   if (e.directive && e.clock >= e.directive.endsAt) {
     const def = BUILDINGS[e.directive.bld];
     const p = e.parcels[e.directive.parcel];
@@ -595,7 +588,7 @@ function stepGoblins(e: Engine, dtMin: number) {
       continue;
     }
     if (dist(g.x, g.y, TOWN.x, TOWN.y) > 4) {
-      moveToward(g, TOWN.x, TOWN.y, dtMin * 0.3);
+      moveToward(g, TOWN.x, TOWN.y, dtMin);
     } else {
       e.mayor.hp -= (12 / 60) * dtMin;
       e.mayor.status = "⚠️ Sous attaque à la mairie !";
@@ -712,13 +705,27 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
   const isMayor = role === "maire";
   const viewer = isMayor ? e.mayor : e.villager;
   const near = (x: number, y: number) => dist(viewer.x, viewer.y, x, y) < LOCAL_SIGHT;
+  // Caméra : fenêtre de 150 unités suivant le personnage (carte 480). La Carte du maire montre tout.
+  const MAP = 480, VIEW_W = 150;
+  const camX = Math.max(VIEW_W / 2, Math.min(MAP - VIEW_W / 2, viewer.x));
+  const camY = Math.max(VIEW_W / 2, Math.min(MAP - VIEW_W / 2, viewer.y));
+  const vb = full ? `0 0 ${MAP} ${MAP}` : `${camX - VIEW_W / 2} ${camY - VIEW_W / 2} ${VIEW_W} ${VIEW_W}`;
   const tiles = [];
-  for (let i = 0; i < 16; i++) {
-    for (let j = 0; j < 16; j++) {
-      const key = `${i},${j}`;
-      const revealed = full || e.revealed.has(key);
+  if (full) {
+    // Vue d'ensemble : fond sombre, seules les cases découvertes sont dessinées (perf).
+    for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) {
+      if (!e.revealed.has(`${i},${j}`)) continue;
+      tiles.push(<rect key={`t${i}-${j}`} x={i * 10} y={j * 10} width={10} height={10} fill="#3b4a3a" />);
+    }
+  } else {
+    const i0 = Math.max(0, Math.floor((camX - VIEW_W / 2) / 10) - 1);
+    const i1 = Math.min(47, Math.ceil((camX + VIEW_W / 2) / 10) + 1);
+    const j0 = Math.max(0, Math.floor((camY - VIEW_W / 2) / 10) - 1);
+    const j1 = Math.min(47, Math.ceil((camY + VIEW_W / 2) / 10) + 1);
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const revealed = e.revealed.has(`${i},${j}`);
       tiles.push(
-        <rect key={key} x={i * 10} y={j * 10} width={10} height={10}
+        <rect key={`t${i}-${j}`} x={i * 10} y={j * 10} width={10} height={10}
           fill={revealed ? "#3b4a3a" : "#12160f"}
           stroke={revealed ? "#46584a" : "#1a2019"} strokeWidth={0.2} />,
       );
@@ -728,7 +735,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
 
   return (
     <svg
-      viewBox="-4 -4 168 168" className="h-full w-full touch-manipulation"
+      viewBox={vb} className="h-full w-full touch-manipulation"
       style={{ touchAction: "manipulation" }}
       onClick={(ev) => {
         const svg = ev.currentTarget;
@@ -743,11 +750,11 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
       {tiles}
 
       {/* Terrain : montagne et rivière (visibles seulement si découvertes) */}
-      <g opacity={full || e.revealed.has(tileKey(136, 32)) ? 1 : 0}>
+      <g opacity={full || e.revealed.has(tileKey(408, 96)) ? 1 : 0}>
         <path d={MOUNTAIN_PATH} fill="#6b6f76" stroke="#8b9098" strokeWidth={0.8} />
-        <text x={134} y={34} textAnchor="middle" fontSize={5} fill="#d8dce2">Montagne</text>
+        <text x={402} y={102} textAnchor="middle" fontSize={7} fill="#d8dce2">Montagne</text>
       </g>
-      <g opacity={full || e.revealed.has(tileKey(48, 108)) ? 1 : 0}>
+      <g opacity={full || e.revealed.has(tileKey(144, 324)) ? 1 : 0}>
         <path d={RIVER_PATH} fill="none" stroke="#4a7ec2" strokeWidth={4} strokeLinecap="round" />
       </g>
 
@@ -765,7 +772,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
 
       {/* Parcelles constructibles : cadrillage en pointillés si libre, bâtiment sinon */}
       {e.parcels.map((p, idx) => {
-        const vis = isMayor || e.revealed.has(tileKey(p.x, p.y));
+        const vis = !!full || e.revealed.has(tileKey(p.x, p.y));
         if (!vis) return null;
         if (!p.built) {
           return (
@@ -989,27 +996,14 @@ function AltarCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => v
 
 // ---------- Panneaux maire ----------
 
-function MayorStatusCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
+function MayorStatusCard({ e }: { e: Engine }) {
   const m = e.mayor;
-  const atAltar = ALTARS.some((a) => dist(m.x, m.y, a.x, a.y) < 5);
   return (
     <Card title="Maire" tone="amber">
       <Bar label="Vie du maire (sa mort = fin de partie)" value={m.hp} max={250} color="#f0c040" />
       <div className="mt-2 text-xs text-white/80">{m.status}</div>
       <div className="mt-1 text-xs font-semibold text-fuchsia-300">Salaire accumulé (bloqué) : {m.premiumLocked.toFixed(2)} 💎</div>
-      <div className="mt-1 text-[11px] text-white/50">Le maire ne peut que se promener. Les gisements et les autels ne s'affichent qu'autour de lui : à lui de marquer ses découvertes avec des pictogrammes.</div>
-      {atAltar && (
-        <div className="mt-2">
-          <button className="w-full rounded-lg bg-fuchsia-900/60 px-3 py-2.5 text-xs text-white active:bg-fuchsia-800 disabled:opacity-40"
-            disabled={invTotal(m.carried) === 0}
-            onClick={() => act("mayorConvert")}>
-            ⛩️ Convertir les ressources portées (secret)
-          </button>
-          {invTotal(m.carried) > 0 && (
-            <div className="mt-1 text-[11px] text-fuchsia-300/80">Valeur portée : +{invValue(m.carried).toFixed(2)} 💎</div>
-          )}
-        </div>
-      )}
+      <div className="mt-1 text-[11px] text-white/50">Le maire reste à la mairie : il dirige, construit sur les parcelles et finance avec le coffre de clan. Il marque ses découvertes (et celles du villageois) avec des pictogrammes depuis l'onglet 🗺️ Carte.</div>
     </Card>
   );
 }
@@ -1083,35 +1077,15 @@ function BuildCard({ e, act, pendingBuild, cancelBuild, selectedParcel, clearPar
   );
 }
 
-function ClanCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
-  const m = e.mayor;
+function ClanCard({ e }: { e: Engine }) {
   return (
-    <Card title="Coffre de clan (dépôt anonyme, retrait : maire)">
+    <Card title="Coffre de clan (dépôts anonymes — finance les constructions)">
       {(Object.keys(RES) as ResKey[]).map((k) => (
-        <div key={k} className="flex items-center justify-between py-1 text-xs">
+        <div key={k} className="flex justify-between py-1 text-xs">
           <span style={{ color: RES[k].color }}>{RES[k].label}</span>
-          <span className="flex items-center gap-2">
-            <span>{Math.floor(e.clan[k])}</span>
-            <button className="rounded bg-white/10 px-2.5 py-1.5 text-[10px] active:bg-white/20 disabled:opacity-30"
-              disabled={e.clan[k] < 1}
-              onClick={() => act("withdraw", k)}>prendre</button>
-          </span>
+          <span>{Math.floor(e.clan[k])}</span>
         </div>
       ))}
-      {invTotal(m.carried) > 0 && (
-        <div className="mt-2 border-t border-white/10 pt-2 text-xs">
-          <div className="mb-1 font-semibold text-white/70">Porté par le maire</div>
-          {(Object.keys(RES) as ResKey[]).filter((k) => m.carried[k] > 0).map((k) => (
-            <div key={k} className="flex justify-between py-1">
-              <span style={{ color: RES[k].color }}>{RES[k].label}</span>
-              <span className="flex items-center gap-2">
-                <span>{Math.floor(m.carried[k])}</span>
-                <button className="rounded bg-white/10 px-2.5 py-1.5 text-[10px] active:bg-white/20" onClick={() => act("depositBack", k)}>rendre</button>
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
     </Card>
   );
 }
@@ -1317,27 +1291,6 @@ function App() {
         pushChat(eng, "systeme", `🏗️ Chantier lancé : ${def.label} (${def.buildMin / 60} h de jeu).`);
         break;
       }
-      case "withdraw": {
-        const k = payload as ResKey;
-        const q = Math.floor(eng.clan[k]);
-        if (q > 0) { eng.clan[k] -= q; m.carried[k] += q; }
-        break;
-      }
-      case "depositBack": {
-        const k = payload as ResKey;
-        const q = Math.floor(m.carried[k]);
-        if (q > 0) { m.carried[k] -= q; eng.clan[k] += q; }
-        break;
-      }
-      case "mayorConvert": {
-        const total = invValue(m.carried);
-        if (total > 0) {
-          m.premiumLocked += total;
-          m.carried = zeroInv();
-          m.status = "Conversion secrète effectuée à l'autel.";
-        }
-        break;
-      }
       case "mayorMsg": pushChat(eng, "maire", payload); break;
     }
   };
@@ -1409,9 +1362,7 @@ function App() {
         pushChat(eng, "systeme", "📍 Le maire a placé un pictogramme sur la carte.");
         return;
       }
-      if (tapParcel(eng, x, y)) return;
-      m.dest = { x, y };
-      m.status = "En promenade...";
+      if (!tapParcel(eng, x, y)) m.status = "Touchez une parcelle pointillée pour construire.";
     } else {
       const v = eng.villager;
       if (v.hp <= 0) return;
@@ -1491,7 +1442,7 @@ function App() {
             </div>
           ) : (
             <div className="flex items-center justify-between px-1 py-1.5 text-[11px] text-white/60">
-              <span>{pendingBuild ? "Touchez une parcelle libre pour construire" : pendingPicto ? `Touchez la carte pour placer ${pendingPicto}` : "Touchez une parcelle pointillée pour construire, ou la carte pour marcher"}</span>
+              <span>{pendingBuild ? "Touchez une parcelle libre pour construire" : pendingPicto ? `Touchez la carte pour placer ${pendingPicto}` : "Touchez une parcelle pointillée pour construire (ou ouvrez 📜 Ordres)"}</span>
               {(pendingPicto || pendingBuild) && <button className="rounded bg-white/10 px-2 py-1 text-white/80" onClick={() => { setPendingPicto(null); setPendingBuild(null); }}>annuler</button>}
             </div>
           )}
@@ -1568,7 +1519,7 @@ function App() {
         )}
         {modal === "maire" && (
           <Modal title="👑 Le maire" onClose={() => setModal(null)}>
-            <MayorStatusCard e={e} act={act} />
+            <MayorStatusCard e={e} />
           </Modal>
         )}
         {modal === "ordres" && (
@@ -1578,7 +1529,7 @@ function App() {
         )}
         {modal === "coffre" && (
           <Modal title="🏦 Coffre de clan" onClose={() => setModal(null)}>
-            <ClanCard e={e} act={act} />
+            <ClanCard e={e} />
           </Modal>
         )}
         {modal === "carte" && (
@@ -1607,7 +1558,7 @@ function App() {
                 <li>🏗️ <b>Parcelles constructibles</b> : autour de la mairie, des parcelles en pointillés attendent les bâtiments. Le maire choisit une construction dans 📜 Ordres (payée avec le coffre de clan), puis touche une parcelle : champ de blé, atelier de bûcheron, maisons qui font grossir le village (Pop.).</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
                 <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
-                <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous. Il touche une <b>parcelle en pointillés</b> (sur la carte ou la Carte) pour choisir ce qu'on y construit ; le coffre de clan finance. Il peut aussi marcher jusqu'à un autel...</li>
+                <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous. Il reste à la mairie et touche une <b>parcelle en pointillés</b> pour choisir ce qu'on y construit ; le coffre de clan finance.</li>
                 <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. La horde descend de la montagne le jour 2 à 20h00. Si le maire meurt, tout le monde perd.</li>
               </ul>
               <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
