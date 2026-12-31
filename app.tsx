@@ -233,12 +233,17 @@ function newEngine(): Engine {
   }
   const clan = zeroInv();
   clan.ble = 20; // semences de départ, pour le futur champ
+  // ===== TEST (à retirer avant la mise en production) : 500 de chaque ressource =====
+  (Object.keys(RES) as ResKey[]).forEach((k) => { clan[k] += 500; });
+  const testChest = zeroInv();
+  (Object.keys(RES) as ResKey[]).forEach((k) => { testChest[k] += 500; });
+  // ===== FIN TEST =====
   return {
     clock: 8 * 60,
     speed: 4,
     villager: {
       x: TOWN.x, y: TOWN.y - 4, hp: 100, energy: 100,
-      inv: zeroInv(), chest: zeroInv(),
+      inv: zeroInv(), chest: testChest, // TEST : coffre perso prérempli (à retirer)
       xp: { bois: 0, pierre: 0, ble: 0, fer: 0, lingotFer: 0 },
       task: { kind: "idle" }, weapon: 0,
       premiumLocked: 0, downUntil: 0, status: "Prêt. Touchez la carte pour marcher, puis ACTION.",
