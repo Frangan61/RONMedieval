@@ -1634,6 +1634,7 @@ function App() {
             ? [
               { icon: "🎒", label: "Sac", id: "sac" },
               { icon: "🏦", label: "Mairie", id: "mairie" },
+              { icon: "🗺️", label: "Carte", id: "carteV" },
               { icon: "💬", label: "Chat", id: "chat" },
             ]
             : [
@@ -1707,6 +1708,14 @@ function App() {
             </div>
           </Modal>
         )}
+        {modal === "carteV" && (
+          <Modal title="🗺️ Carte du village" onClose={() => setModal(null)}>
+            <div className="aspect-square w-full overflow-hidden rounded-lg border border-white/15 bg-black/40">
+              <MapView e={e} role="villageois" full onMapClick={onMapClick} pendingBuild={null} />
+            </div>
+            <div className="mt-1 text-[11px] text-white/50">Les pictogrammes du maire (📍⚠️⛏️), les campements gobelins et le programme de construction y sont visibles. Touchez la carte pour envoyer le villageois à cet endroit (zones connues seulement).</div>
+          </Modal>
+        )}
 
         {/* Écran d'accueil */}
         {!started && (
@@ -1717,7 +1726,7 @@ function App() {
                 <li>🗺️ <b>Un vrai terrain</b> : des forêts faites de dizaines d'arbres, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer. Tout s'épuise arbre par arbre (seul le blé repousse).</li>
                 <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous.</li>
                 <li>🧭 <b>Exploration case par case</b> : on ne se déplace qu'à travers les zones découvertes, plus une seule case de frontière par clic. Traverser l'inconnu est impossible ; chaque nouvelle case coûte un vrai voyage.</li>
-                <li>📱 <b>Interface</b> : des boutons en bas ouvrent des fenêtres (sac, mairie, ordres, coffre, chat) — tout tient sur l'écran, sans défilement.</li>
+                <li>📱 <b>Interface</b> : des boutons en bas ouvrent des fenêtres (sac, mairie, carte pour le villageois, ordres, coffre, chat pour le maire) — tout tient sur l'écran, sans défilement.</li>
                 <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel ou coffre de clan (anonyme, réservé aux constructions du maire).</li>
                 <li>🏗️ <b>Construction libre</b> : le maire choisit un bâtiment dans 📜 Ordres (payé avec le coffre de clan), puis touche la carte pour le placer où il veut. Maisons, champ et tavernes restent dans l'enceinte du village (cercle en pointillés autour de la mairie) ; l'atelier de bûcheron peut sortir des murs, près des forêts.</li>
                 <li>🍺 <b>Tavernes</b> : se reposer à la mairie remonte l'énergie doucement ; une taverne (puis sa niveau 2) récupère l'énergie bien plus vite.</li>
