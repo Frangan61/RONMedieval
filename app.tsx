@@ -362,6 +362,9 @@ function newEngine(): Engine {
   for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) {
     if (Math.hypot(i * 10 + 5 - TOWN.x, j * 10 + 5 - TOWN.y) < 32) revealed.add(`${i},${j}`);
   }
+  // ===== TEST (à retirer avant la mise en production) : toute la carte révélée =====
+  for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) revealed.add(`${i},${j}`);
+  // ===== FIN TEST =====
   const clan = zeroInv();
   clan.ble = 20; // semences de départ, pour le futur champ
   // ===== TEST (à retirer avant la mise en production) : 500 de chaque ressource =====
@@ -2536,7 +2539,6 @@ function App() {
   );
 }
 
-// --- Boot (déploiement statique) ---
 __ronmStage(95, "Lancement du village…");
 ReactDOM.createRoot(document.getElementById("root")!).render(React.createElement(App));
 (window as any).__ronmReady();
