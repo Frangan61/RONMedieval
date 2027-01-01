@@ -231,6 +231,11 @@ const ENERGY_WORK = 15;     // /h en récolte
 const ENERGY_TRAVEL = 6;    // /h en déplacement
 const REST_RATE_TOWN = 0.5;      // énergie regagnée / min à la mairie
 const REST_RATE_TAVERNE = [0, 1.2, 2]; // énergie regagnée / min selon le niveau de taverne (0 = pas de taverne)
+const REST_BLE_PER_ENERGY = 0.1; // se reposer coûte 1 blé par 10 points d'énergie regagnée
+// Champ du village : aucune repousse automatique. Quand il est épuisé, le maire
+// paie un ressemage avec le coffre de clan pour le remplir à nouveau.
+const FIELD_RESEED_COST = 20;    // blé payés par le coffre de clan
+const FIELD_RESEED_MIN = 45;     // durée du ressemage (moins qu'un chantier)
 // Vagues récurrentes : la première le jour 2 (annonce à 14h, attaque à 20h),
 // puis une vague tous les 3 jours, de plus en plus nombreuse et coriace.
 const WAVE_FIRST_DAY = 2;
@@ -266,7 +271,7 @@ type BuildingId = "champ" | "atelier1" | "atelier2" | "maison" | "taverne1" | "t
   | "murailleNE" | "murailleSE" | "murailleSO" | "murailleNO";
 
 const BUILDINGS: Record<BuildingId, { label: string; icon: string; need: Record<string, number>; buildMin: number; gain: string }> = {
-  champ: { label: "Champ de blé", icon: "🌾", need: { bois: 60, ble: 20 }, buildMin: 240, gain: "Nourriture renouvelable (20 blé = semences)" },
+  champ: { label: "Champ de blé", icon: "🌾", need: { bois: 60, ble: 20 }, buildMin: 240, gain: "Nourriture : 150 blé, puis le maire le resseme pour 20 blé (45 min)" },
   atelier1: { label: "Atelier de bûcheron (niv. 1)", icon: "🪓", need: { bois: 100, pierre: 40 }, buildMin: 120, gain: "+25% de récolte de bois" },
   atelier2: { label: "Atelier de bûcheron (niv. 2)", icon: "🪓", need: { bois: 220, pierre: 120 }, buildMin: 240, gain: "+55% de récolte de bois (remplace le niv. 1)" },
   maison: { label: "Maison", icon: "🏠", need: { bois: 30, pierre: 10 }, buildMin: 90, gain: "+5 habitants : le village grandit" },
@@ -336,6 +341,7 @@ type Engine = {
   clan: Inv;
   atelierLevel: number;
   taverneLevel: number;
+  fieldReseedAt: number; // ressemage du champ en cours (fin en minutes de jeu ; 0 = aucun)
   directive: null | { bld?: BuildingId; towerSlot?: string; towerLvl?: number; x: number; y: number; endsAt: number; upg?: boolean };
   builds: { bld: BuildingId; x: number; y: number; hp?: number; lvl?: number }[];
   towers: { slot: string; lvl: number; lastShotAt: number; targetId: string | null }[];
@@ -392,6 +398,7 @@ function newEngine(): Engine {
     clan,
     atelierLevel: 0,
     taverneLevel: 0,
+    fieldReseedAt: 0,
     directive: null,
     builds: [],
     towers: [],
@@ -402,7 +409,7 @@ function newEngine(): Engine {
     pictos: [],
     chat: [{
       id: 1, from: "systeme", at: 8 * 60,
-      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. Objectif : tenir 30 jours. La horde attaquera le jour 2 à 20h00, puis toutes les 3 jours, de plus en plus forte. Les gisements ne repoussent pas : quand une zone est épuisée, il faut partir chercher plus loin (les gisements lointains sont plus riches).",
+      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme, jamais repris). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. Objectif : tenir 30 jours. La horde attaquera le jour 2 à 20h00, puis toutes les 3 jours, de plus en plus forte. Rien ne repousse : ni les gisements, ni le champ (le maire peut le ressemer pour 20 blé quand il est épuisé). Se reposer coûte du blé : 1 blé pour 10 énergie. Les zones épuisées : partez chercher plus loin (les gisements lointains sont plus riches).",
     }],
     lastVillagerMsg: -9999,
     goblins: [],
@@ -475,9 +482,14 @@ function tick(e: Engine, dtMin: number) {
     if (day >= 2) pushLog(e, `Le maire encaisse son salaire du jour ${day - 1} (+${MAYOR_PAY_PER_DAY} premium bloquées).`);
   }
 
-  // Repousse des champs
-  for (const n of e.nodes) {
-    if (n.regen > 0 && n.stock < n.maxStock) n.stock = Math.round(Math.min(n.maxStock, n.stock + (n.regen / 60) * dtMin) * 1000) / 1000;
+  // Aucune repousse automatique, même pour le champ. Quand le maire a lancé
+  // un ressemage, le champ se remplit à la fin du délai.
+  if (e.fieldReseedAt > 0 && e.clock >= e.fieldReseedAt) {
+    const champ = e.builds.find((b) => b.bld === "champ");
+    const n = champ ? e.nodes.find((n) => n.kind === "ble" && n.x === champ.x && n.y === champ.y) : null;
+    if (n) n.stock = n.maxStock;
+    e.fieldReseedAt = 0;
+    pushLog(e, "🌱 Le champ ressemé est à nouveau plein : la récolte peut reprendre.");
   }
 
   // Vagues récurrentes : jour 2 puis toutes les 3 jours, de plus en plus fortes.
@@ -646,11 +658,23 @@ function stepVillager(e: Engine, dtMin: number) {
       v.status = tavern ? "En route vers la taverne pour se reposer..." : "Retour à la mairie...";
     } else {
       const rate = tavern ? REST_RATE_TAVERNE[e.taverneLevel] : REST_RATE_TOWN;
-      v.energy = Math.min(100, v.energy + rate * dtMin);
+      const gain = Math.min(100 - v.energy, rate * dtMin);
+      const cost = gain * REST_BLE_PER_ENERGY;
+      const dispo = v.inv.ble + v.chest.ble;
+      if (gain > 0 && dispo < cost) {
+        v.status = "Plus de blé pour vous restaurer ! Le repos consomme 1 blé / 10 énergie : récupérez ou déposez du blé dans votre coffre perso.";
+        return;
+      }
+      if (cost > 0) {
+        const fromInv = Math.min(v.inv.ble, cost);
+        v.inv.ble -= fromInv;
+        v.chest.ble -= cost - fromInv;
+      }
+      v.energy = Math.min(100, v.energy + gain);
       v.hp = Math.min(100, v.hp + (8 / 60) * dtMin);
       v.status = tavern
-        ? `Repos à la taverne (niv. ${e.taverneLevel}) : +${rate} énergie/min.`
-        : "Repos à la mairie : +0,5 énergie/min. Une taverne récupérera plus vite.";
+        ? `Repos à la taverne (niv. ${e.taverneLevel}) : +${rate} énergie/min (coûte 1 blé / 10 énergie).`
+        : "Repos à la mairie : +0,5 énergie/min (coûte 1 blé / 10 énergie). Une taverne récupérera plus vite.";
     }
     return;
   }
@@ -917,8 +941,8 @@ function stepMayor(e: Engine, dtMin: number) {
     const b = { bld: e.directive.bld as BuildingId, x: e.directive.x, y: e.directive.y };
     if (b.bld === "champ") {
       e.builds.push(b);
-      e.nodes.push({ id: `champ-${e.nextId++}`, label: "Champ du village", kind: "ble", x: b.x, y: b.y, stock: 150, maxStock: 150, icon: "🌾", regen: 8 });
-      pushLog(e, "🌱 Le champ de blé du village est planté ! Il repousse en continu.");
+      e.nodes.push({ id: `champ-${e.nextId++}`, label: "Champ du village", kind: "ble", x: b.x, y: b.y, stock: 150, maxStock: 150, icon: "🌾", regen: 0 });
+      pushLog(e, "🌱 Le champ de blé du village est planté ! Il ne repousse pas tout seul : le maire le ressera pour 20 blé quand il sera épuisé.");
     } else if (b.bld === "atelier1") {
       e.builds.push(b);
       e.atelierLevel = 1;
@@ -1041,14 +1065,14 @@ function contextAction(e: Engine): CtxAction {
     if (invTotal(v.inv) > 0) {
       bestD = dist(v.x, v.y, TOWN.x, TOWN.y);
       best = { kind: "depositMenu", label: `Déposer (${Math.floor(invTotal(v.inv))}) : choix dans Perso` };
-    } else {
+    } else if (v.inv.ble + v.chest.ble >= 1) {
       bestD = dist(v.x, v.y, TOWN.x, TOWN.y);
       best = { kind: "rest", label: e.taverneLevel > 0 ? "Se reposer (à la taverne, + rapide)" : "Se reposer à la mairie" };
     }
   }
-  // Taverne : repos rapide si on est à côté
+  // Taverne : repos rapide si on est à côté (et s'il reste du blé pour payer)
   const tavern = e.taverneLevel > 0 ? e.builds.find((b) => b.bld === "taverne1" || b.bld === "taverne2") : null;
-  if (tavern && dist(v.x, v.y, tavern.x, tavern.y) < 5 && dist(v.x, v.y, tavern.x, tavern.y) < bestD) {
+  if (tavern && v.inv.ble + v.chest.ble >= 1 && dist(v.x, v.y, tavern.x, tavern.y) < 5 && dist(v.x, v.y, tavern.x, tavern.y) < bestD) {
     bestD = dist(v.x, v.y, tavern.x, tavern.y);
     best = { kind: "rest", label: `Se reposer à la taverne (niv. ${e.taverneLevel})` };
   }
@@ -1349,7 +1373,7 @@ function VillagerStatCard({ e }: { e: Engine }) {
 
 function VillagerChestCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
   const v = e.villager;
-  const atTown = dist(v.x, v.y, TOWN.x, TOWN.y) < 5;
+  const atTown = dist(v.x, v.y, TOWN.x, TOWN.y) < 9;
   return (
     <Card title={`Coffre personnel (à la mairie) — ${Math.floor(invTotal(v.chest))}/${CHEST_CAP}`}>
       {!atTown && <div className="mb-2 text-[11px] text-white/50">Vous devez être à la mairie pour déposer ou reprendre.</div>}
@@ -1370,15 +1394,17 @@ function VillagerChestCard({ e, act }: { e: Engine; act: (a: string, payload?: a
 
 function DepositCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
   const v = e.villager;
-  const atTown = dist(v.x, v.y, TOWN.x, TOWN.y) < 5;
-  if (!atTown || invTotal(v.inv) === 0) return null;
+  const atTown = dist(v.x, v.y, TOWN.x, TOWN.y) < 9;
+  const empty = invTotal(v.inv) === 0;
   return (
     <Card title="Déposer vos ressources (mairie)" tone="sky">
+      {!atTown && <div className="mb-2 text-[11px] text-amber-300">Approchez-vous de la mairie pour déposer.</div>}
+      {atTown && empty && <div className="mb-2 text-[11px] text-white/50">Vos mains sont vides : rien à déposer pour l'instant.</div>}
       <div className="flex flex-col gap-2">
-        <button className="rounded-lg bg-emerald-800/70 px-3 py-2.5 text-left text-xs active:bg-emerald-700" onClick={() => act("deposit", "clan")}>
-          🏛️ Tout au coffre de clan <span className="text-white/50">(anonyme — sert aux constructions du maire)</span>
+        <button className="rounded-lg bg-emerald-800/70 px-3 py-2.5 text-left text-xs active:bg-emerald-700 disabled:opacity-40" disabled={!atTown || empty} onClick={() => act("deposit", "clan")}>
+          🏛️ Tout au coffre de clan <span className="text-white/50">(anonyme — finance les constructions du maire ; <b>personne ne peut le reprendre</b>)</span>
         </button>
-        <button className="rounded-lg bg-amber-800/70 px-3 py-2.5 text-left text-xs active:bg-amber-700" onClick={() => act("deposit", "perso")}>
+        <button className="rounded-lg bg-amber-800/70 px-3 py-2.5 text-left text-xs active:bg-amber-700 disabled:opacity-40" disabled={!atTown || empty} onClick={() => act("deposit", "perso")}>
           🎒 Tout dans mon coffre personnel
         </button>
       </div>
@@ -1664,7 +1690,21 @@ function BuildingCard({ e, act, idx, close }: { e: Engine; act: (a: string, payl
     <Card title={`${def.icon} ${def.label}`} tone="amber">
       <div className="text-xs text-white/80">{def.gain}.</div>
       {b.bld === "champ" && stockNode && (
-        <div className="mt-1 text-xs">Stock actuel : {Math.floor(stockNode.stock)} blé (repousse en continu).</div>
+        <div className="mt-1 text-xs">
+          Stock actuel : {Math.floor(stockNode.stock)} blé (aucune repousse : à ressemer quand c'est épuisé).
+          {e.fieldReseedAt > 0 ? (
+            <div className="mt-1 text-amber-300">🌾 Ressemage en cours : terminé à {clockLabel(e.fieldReseedAt)} ({Math.max(0, Math.ceil(e.fieldReseedAt - e.clock))} min).</div>
+          ) : stockNode.stock <= 0.5 && (
+            <button className="mt-2 w-full rounded-lg bg-emerald-800/70 px-3 py-2 text-xs text-white active:bg-emerald-700 disabled:opacity-40"
+              disabled={e.clan.ble < FIELD_RESEED_COST}
+              onClick={() => act("reseedField")}>
+              🌾 Ressemer le champ ({FIELD_RESEED_COST} blé · {FIELD_RESEED_MIN} min)
+            </button>
+          )}
+          {stockNode.stock <= 0.5 && e.fieldReseedAt === 0 && e.clan.ble < FIELD_RESEED_COST && (
+            <div className="mt-1 text-[11px] text-red-300">Il manque {FIELD_RESEED_COST - Math.floor(e.clan.ble)} blé au coffre de clan.</div>
+          )}
+        </div>
       )}
       {b.bld === "maison" && <div className="mt-1 text-xs">Le village compte {2 + e.builds.filter((x) => x.bld === "maison").length * 5} habitants.</div>}
 
@@ -1852,6 +1892,7 @@ function ClanCard({ e }: { e: Engine }) {
           <span>{Math.floor(e.clan[k])}</span>
         </div>
       ))}
+      <div className="mt-2 text-[11px] text-white/50">Dépôt uniquement : personne ne peut reprendre ces ressources. Elles servent aux constructions, réparations et recherches payées par le maire.</div>
     </Card>
   );
 }
@@ -2028,8 +2069,10 @@ function App() {
           });
           v.status = invTotal(v.inv) > 0 ? "Coffre perso plein, une partie reste sur vous !" : "Déposé dans votre coffre personnel.";
         } else {
+          const before = invTotal(eng.clan);
           (Object.keys(RES) as ResKey[]).forEach((k) => { eng.clan[k] += Math.floor(v.inv[k]); v.inv[k] = 0; });
-          v.status = "Déposé au coffre de clan (anonyme).";
+          v.status = `Déposé au coffre de clan (anonyme) : +${Math.floor(invTotal(eng.clan) - before)}. Personne ne peut le reprendre.`;
+          pushLog(eng, `Un dépôt anonyme de ${Math.floor(invTotal(eng.clan) - before)} ressources a été ajouté au coffre de clan.`);
         }
         break;
       }
@@ -2157,6 +2200,19 @@ function App() {
         const p = slotPoint(slot);
         eng.directive = { towerSlot: slotId, towerLvl: t.lvl + 1, x: p.x, y: p.y, endsAt: eng.clock + TOWER_MIN[t.lvl] };
         pushChat(eng, "systeme", `🏗️ Renfort lancé : ${towerSlotLabel(slotId)} niveau ${t.lvl + 1} (${TOWER_MIN[t.lvl] / 60} h de jeu).`);
+        break;
+      }
+      case "reseedField": {
+        const champ = eng.builds.find((b) => b.bld === "champ");
+        const node = champ ? eng.nodes.find((n) => n.kind === "ble" && n.x === champ.x && n.y === champ.y) : null;
+        if (!champ || !node) { m.status = "Aucun champ construit."; break; }
+        if (eng.fieldReseedAt > 0) { m.status = "Le ressemage est déjà en cours."; break; }
+        if (node.stock > 0.5) { m.status = "Le champ n'est pas encore épuisé : inutile de le ressemer."; break; }
+        if (eng.clan.ble < FIELD_RESEED_COST) { m.status = `Il manque ${FIELD_RESEED_COST - Math.floor(eng.clan.ble)} blé au coffre de clan pour ressemer le champ.`; break; }
+        eng.clan.ble -= FIELD_RESEED_COST;
+        eng.fieldReseedAt = eng.clock + FIELD_RESEED_MIN;
+        m.status = `Ressemage lancé (20 blé) : le champ sera plein à ${clockLabel(eng.fieldReseedAt)}.`;
+        pushLog(eng, `🌾 Le maire a fait ressemer le champ (${FIELD_RESEED_COST} blé du coffre de clan, ${FIELD_RESEED_MIN} min).`);
         break;
       }
       case "repairWall": {
@@ -2378,7 +2434,7 @@ function App() {
                 {ctx.kind === "none" ? ctx.label : `▶ ${ctx.label}`}
               </button>
               <button className="rounded-xl bg-white/10 px-4 text-sm active:bg-white/20" onClick={() => act("stop")}>✋</button>
-              <button className="rounded-xl bg-emerald-800/70 px-4 text-sm active:bg-emerald-700 disabled:opacity-40" disabled={dist(e.villager.x, e.villager.y, TOWN.x, TOWN.y) >= 5 && !e.builds.some((b) => (b.bld === "taverne1" || b.bld === "taverne2") && dist(e.villager.x, e.villager.y, b.x, b.y) < 5)} onClick={() => act("rest")}>😴</button>
+              <button className="rounded-xl bg-emerald-800/70 px-4 text-sm active:bg-emerald-700 disabled:opacity-40" disabled={dist(e.villager.x, e.villager.y, TOWN.x, TOWN.y) >= 9 && !e.builds.some((b) => (b.bld === "taverne1" || b.bld === "taverne2") && dist(e.villager.x, e.villager.y, b.x, b.y) < 5)} onClick={() => act("rest")}>😴</button>
             </div>
           ) : (
             <div className="flex items-center justify-between px-1 py-1.5 text-[11px] text-white/60">
@@ -2448,6 +2504,7 @@ function App() {
           <Modal title="🏦 Mairie : dépôts et coffre personnel" onClose={() => setModal(null)}>
             <div className="flex flex-col gap-3">
               <DepositCard e={e} act={act} />
+              <ClanCard e={e} />
               <VillagerChestCard e={e} act={act} />
             </div>
           </Modal>
@@ -2535,13 +2592,13 @@ function App() {
             <div className="w-full max-w-md rounded-xl border border-white/15 bg-stone-900 p-5 shadow-2xl">
               <h2 className="text-xl font-bold">Maquette mobile : 1 maire + 1 villageois</h2>
               <ul className="mt-3 space-y-2 text-sm text-white/75">
-                <li>🗺️ <b>Un vrai terrain</b> : des forêts denses à l'ouest, au nord, à l'est et au sud, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer (avec des affleurements et des filons isolés ailleurs), des blés sauvages. Tout s'épuise arbre par arbre et <b>rien ne repousse</b> (seul le champ du village produit en continu) : quand une zone est vide, il faut partir plus loin — les gisements lointains sont plus riches.</li>
+                <li>🗺️ <b>Un vrai terrain</b> : des forêts denses à l'ouest, au nord, à l'est et au sud, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer (avec des affleurements et des filons isolés ailleurs), des blés sauvages. Tout s'épuise arbre par arbre et <b>rien ne repousse</b> — même le champ : quand il est vide, le maire peut le <b>ressemer pour 20 blé</b> (45 min). Quand une zone est vide, il faut partir plus loin — les gisements lointains sont plus riches.</li>
                 <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous. <b>TEST (à retirer)</b> : pour la maquette, le maire voit toute la carte et tous les gisements — touchez un gisement pour lire son stock.</li>
                 <li>🧭 <b>Exploration case par case</b> : on ne se déplace qu'à travers les zones découvertes, plus une seule case de frontière par clic. Traverser l'inconnu est impossible ; chaque nouvelle case coûte un vrai voyage.</li>
                 <li>📱 <b>Interface</b> : des boutons en bas ouvrent des fenêtres (sac, mairie, carte pour le villageois, ordres, coffre, chat pour le maire) — tout tient sur l'écran, sans défilement.</li>
                 <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel ou coffre de clan (anonyme, réservé aux constructions du maire).</li>
                 <li>🏗️ <b>Construction libre</b> : le maire choisit un bâtiment dans 📜 Ordres (payé avec le coffre de clan), puis touche la carte pour le placer où il veut. Maisons, champ et tavernes restent dans l'enceinte du village (cercle en pointillés autour de la mairie) ; l'atelier de bûcheron peut sortir des murs, près des forêts.</li>
-                <li>🍺 <b>Tavernes</b> : se reposer à la mairie remonte l'énergie doucement ; une taverne (puis sa niveau 2) récupère l'énergie bien plus vite.</li>
+                <li>🍺 <b>Tavernes</b> : se reposer coûte du blé (1 blé pour 10 énergie), à la mairie comme à la taverne ; une taverne (puis sa niveau 2) récupère l'énergie bien plus vite.</li>
                 <li>🧱 <b>Muraille</b> : 4 tronçons indépendants (nord-est, sud-est, sud-ouest, nord-ouest) formant un cercle de 14 cases de diamètre, percé de 4 portes (nord, est, sud, ouest). Impossible de traverser un tronçon : habitants comme gobelins passent par les portes... mais la horde peut aussi casser un tronçon pour entrer. Le maire clique un tronçon (ou la carte près du mur) pour le réparer (pierre) ou le renforcer au niveau 2. Chaque tronçon offre 4 <b>emplacements prédéfinis de tours de guet</b> (2 côté portes, 2 répartis sur l'arc) : une tour décoche des flèches sur les gobelins à portée, et se renforce (portée, dégâts, cadence).</li>
                 <li>😴 <b>Épuisement</b> : à énergie 0, toutes les actions continuent mais 3× plus lentement. Repos à la mairie ou à la taverne pour récupérer.</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
