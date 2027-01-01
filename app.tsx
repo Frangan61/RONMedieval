@@ -42,17 +42,18 @@ type ResourceNode = {
 // Génération déterministe : essaims de petits gisements (une forêt = plein d'arbres).
 // Carte étoffée : les ressources couvrent tout le territoire (forêts à l'ouest, au
 // nord, à l'est et au sud, montagne de pierre au nord-est et affleurements
-// ailleurs, veines de fer profondes, blés sauvages). Tout repousse lentement :
-// le village peut tenir un mois.
+// ailleurs, veines de fer profondes, blés sauvages). RIEN ne repousse : quand
+// une zone est épuisée, il faut aller plus loin — et les gisements lointains
+// sont plus riches (stock multiplié par la distance à la mairie).
 function genNodes(): ResourceNode[] {
   let seed = 42;
   const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
   const nodes: ResourceNode[] = [];
-  const meta: Record<NodeKind, { label: string; icon: string; min: number; max: number; regen: number }> = {
-    bois: { label: "Arbre", icon: "🌲", min: 8, max: 14, regen: 1.5 },
-    pierre: { label: "Rocher de pierre", icon: "🪨", min: 10, max: 16, regen: 0.6 },
-    fer: { label: "Filon de fer", icon: "⚙️", min: 8, max: 12, regen: 0.4 },
-    ble: { label: "Blé sauvage", icon: "🌾", min: 10, max: 14, regen: 2 },
+  const meta: Record<NodeKind, { label: string; icon: string; min: number; max: number }> = {
+    bois: { label: "Arbre", icon: "🌲", min: 14, max: 26 },
+    pierre: { label: "Rocher de pierre", icon: "🪨", min: 16, max: 28 },
+    fer: { label: "Filon de fer", icon: "⚙️", min: 12, max: 20 },
+    ble: { label: "Blé sauvage", icon: "🌾", min: 14, max: 24 },
   };
   const cluster = (kind: NodeKind, cx: number, cy: number, r: number, count: number) => {
     for (let i = 0; i < count; i++) {
@@ -61,10 +62,11 @@ function genNodes(): ResourceNode[] {
       const x = Math.max(1, Math.min(479, cx + Math.cos(a) * rr));
       const y = Math.max(1, Math.min(479, cy + Math.sin(a) * rr * 0.9));
       if (Math.hypot(x - TOWN.x, y - TOWN.y) < 44) continue; // abords de la mairie dégagés
-      const stock = meta[kind].min + Math.floor(rnd() * (meta[kind].max - meta[kind].min));
+      const far = 1 + Math.hypot(x - TOWN.x, y - TOWN.y) / 320; // plus loin = plus riche
+      const stock = Math.round((meta[kind].min + Math.floor(rnd() * (meta[kind].max - meta[kind].min))) * far);
       nodes.push({
         id: `${kind}-${nodes.length}`, label: meta[kind].label, kind, x, y,
-        stock, maxStock: stock, icon: meta[kind].icon, regen: meta[kind].regen,
+        stock, maxStock: stock, icon: meta[kind].icon, regen: 0, // aucune repousse
       });
     }
   };
@@ -80,22 +82,26 @@ function genNodes(): ResourceNode[] {
   cluster("bois", 150, 260, 26, 12);
   cluster("bois", 50, 260, 20, 8);
   cluster("bois", 350, 210, 16, 6);
-  cluster("ble", 210, 330, 16, 6);
   // Montagne nord-est : pierre ; affleurements rocheux ailleurs
   cluster("pierre", 384, 66, 33, 20);
   cluster("pierre", 441, 144, 24, 15);
   cluster("pierre", 330, 380, 26, 14);
   cluster("pierre", 60, 330, 22, 10);
   cluster("pierre", 200, 90, 18, 8);
+  cluster("pierre", 470, 240, 20, 10);
+  cluster("pierre", 150, 30, 18, 8);
   // Fer : veines profondes de la montagne + filons isolés
   cluster("fer", 456, 48, 18, 10);
   cluster("fer", 354, 135, 15, 8);
   cluster("fer", 39, 432, 9, 5);
   cluster("fer", 460, 330, 14, 6);
+  cluster("fer", 250, 460, 14, 5);
+  cluster("fer", 480, 470, 12, 5);
   // Blés sauvages : nourriture immédiate, avant (et avec) le champ du village
   cluster("ble", 110, 80, 22, 10);
   cluster("ble", 300, 340, 22, 10);
   cluster("ble", 70, 460, 16, 6);
+  cluster("ble", 210, 330, 16, 6);
   return nodes;
 }
 
@@ -391,7 +397,7 @@ function newEngine(): Engine {
     pictos: [],
     chat: [{
       id: 1, from: "systeme", at: 8 * 60,
-      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. Objectif : tenir 30 jours. La horde attaquera le jour 2 à 20h00, puis toutes les 3 jours, de plus en plus forte. Les forêts, rochers, filons et blés sauvages repoussent lentement.",
+      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. Objectif : tenir 30 jours. La horde attaquera le jour 2 à 20h00, puis toutes les 3 jours, de plus en plus forte. Les gisements ne repoussent pas : quand une zone est épuisée, il faut partir chercher plus loin (les gisements lointains sont plus riches).",
     }],
     lastVillagerMsg: -9999,
     goblins: [],
@@ -2502,7 +2508,7 @@ function App() {
             <div className="w-full max-w-md rounded-xl border border-white/15 bg-stone-900 p-5 shadow-2xl">
               <h2 className="text-xl font-bold">Maquette mobile : 1 maire + 1 villageois</h2>
               <ul className="mt-3 space-y-2 text-sm text-white/75">
-                <li>🗺️ <b>Un vrai terrain</b> : des forêts denses à l'ouest, au nord, à l'est et au sud, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer (avec des affleurements et des filons isolés ailleurs), des blés sauvages. Tout s'épuise arbre par arbre... mais tout repousse lentement : le territoire peut nourrir un mois de jeu.</li>
+                <li>🗺️ <b>Un vrai terrain</b> : des forêts denses à l'ouest, au nord, à l'est et au sud, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer (avec des affleurements et des filons isolés ailleurs), des blés sauvages. Tout s'épuise arbre par arbre et <b>rien ne repousse</b> (seul le champ du village produit en continu) : quand une zone est vide, il faut partir plus loin — les gisements lointains sont plus riches.</li>
                 <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous.</li>
                 <li>🧭 <b>Exploration case par case</b> : on ne se déplace qu'à travers les zones découvertes, plus une seule case de frontière par clic. Traverser l'inconnu est impossible ; chaque nouvelle case coûte un vrai voyage.</li>
                 <li>📱 <b>Interface</b> : des boutons en bas ouvrent des fenêtres (sac, mairie, carte pour le villageois, ordres, coffre, chat pour le maire) — tout tient sur l'écran, sans défilement.</li>
