@@ -230,6 +230,7 @@ function towerSlotLabel(id: string): string {
 const CARRY_CAP = 10;   // ce que le personnage porte sur lui
 const CHEST_CAP = 120;  // coffre personnel, à la mairie
 const SPEED_WALK = 24;      // unités / heure de jeu (carte 480 : traverser prend ~20 h de jeu)
+const RAID_SPEED = 60;      // éclaireurs voleurs : très rapides (ils dépassent le villageois qui marche)
 const ENERGY_WORK = 15;     // /h en récolte
 const ENERGY_TRAVEL = 1.5;  // /h en déplacement : très économe, traverser toute la carte (~40 h aller-retour) coûte ~60 énergie
 const REST_RATE_TOWN = 0.0093;   // mairie : gratuit mais TRÈS lent (~3 h réelles à x1 pour 100 énergie)
@@ -607,7 +608,7 @@ function tick(e: Engine, dtMin: number) {
   }
   for (const r of e.raiders) {
     if (r.phase === "aller") {
-      moveToward(r, TOWN.x, TOWN.y, dtMin, 30);
+      moveToward(r, TOWN.x, TOWN.y, dtMin, RAID_SPEED);
       if (dist(r.x, r.y, TOWN.x, TOWN.y) < 6) { r.phase = "vol"; r.stealUntil = e.clock + 45; }
     } else if (r.phase === "vol") {
       if (e.clock >= r.stealUntil) {
@@ -621,20 +622,19 @@ function tick(e: Engine, dtMin: number) {
         pushLog(e, r.loot.length > 0 ? `😤 Un éclaireur s'enfuit avec ${r.loot.reduce((a, l) => a + l.q, 0)} ressources volées !` : "L'éclaireur repart les mains vides (coffre vide)...");
       }
     } else if (r.phase === "fuite") {
-      if (moveToward(r, r.homeX, r.homeY, dtMin, 30)) r.phase = "gone";
+      if (moveToward(r, r.homeX, r.homeY, dtMin, RAID_SPEED)) r.phase = "gone";
     }
   }
   e.raiders = e.raiders.filter((r) => r.phase !== "gone");
 
-  // Donjons : ils sortent de terre à des dates fixes (annoncés au chat), puis
+  // Donjons : ils sortent de terre à des dates fixes, en SILENCE (aucune annonce :
+  // c'est aux joueurs de le chercher et de le trouver sur la carte), puis
   // s'enfoncent au bout de 4 jours. Aucune icône ne les trahit : on ne les voit
   // qu'en s'approchant (ou quand le maire les marque d'un pictogramme).
   if (e.dungeonIdx < DUNGEON_DEFS.length && !e.dungeon && dayNow === DUNGEON_DEFS[e.dungeonIdx].day && e.clock % 1440 >= 8 * 60) {
     const def = DUNGEON_DEFS[e.dungeonIdx];
     e.dungeon = { idx: e.dungeonIdx, x: def.x, y: def.y, spawnedAt: e.clock, expiresAt: e.clock + DUNGEON_DURATION_MIN, progress: 0, roomHp: 0, bossHp: 0, lootTaken: false };
     e.dungeonIdx++;
-    pushLog(e, `🕳️ Un donjon a surgi de terre : ${def.name} !`);
-    pushChat(e, "systeme", `🕳️ Un donjon a surgi de terre quelque part : ${def.name} ! Son boss garde un équipement UNIQUE. Trouvez-le en marchant (il ne se voit qu'en s'approchant) ou attendez que le maire le marque d'un pictogramme. Il s'enfoncera dans 4 jours.`);
   }
   if (e.dungeon && e.clock >= e.dungeon.expiresAt) {
     pushLog(e, `🕳️ Le donjon ${DUNGEON_DEFS[e.dungeon.idx].name} s'est refermé sans être exploré...`);
@@ -3013,7 +3013,8 @@ function App() {
                 <li>🧟 <b>Objectif</b> : tenir un mois, jusqu'à la fin du jour 30. Le jour 2 à 14h00, des <b>campements gobelins</b> apparaissent sur la carte : on voit d'où la vague va arriver, elle attaque à 20h00. Puis les vagues reviennent <b>toutes les 3 jours</b>, de plus en plus nombreuses et coriaces (camps à des endroits différents). Murailles réparées, tours de guet renforcées et armes forgées sont la clé. Si le maire meurt, tout le monde perd.</li>
                 <li>📅 <b>Événements quotidiens</b> : chaque matin apporte son tirage (pluie, marché exceptionnel, tournée générale, journée fertile...), annoncé dans le bandeau et le chat.</li>
                 <li>👺 <b>Éclaireurs et tribut</b> : entre les vagues, des éclaireurs gobelins tentent de voler le coffre de clan — touchez-les pour les intercepter et récupérer le butin. Avant une attaque, le maire peut aussi <b>payer un tribut</b> (pains + pierre, de plus en plus cher) pour que la vague fasse demi-tour.</li>
-                <li>🕳️ <b>Donjons</b> : plusieurs fois dans le mois, un donjon <b>sort de terre</b> quelque part (annoncé au chat, il s'enfonce au bout de 4 jours). Aucune icône ne le trahit — même sur une case déjà découverte : il faut tomber dessus en marchant, ou attendre que le maire le marque d'un pictogramme. Le villageois y affronte 3 salles de monstres puis un <b>boss</b> ; le vaincre rapporte un <b>équipement UNIQUE à effet permanent</b> (Croc du Roi x7, Bottes du coureur, Sac sans fond) et du fer.</li>
+                <li>🕳️ <b>Donjons</b> : plusieurs fois dans le mois, un donjon <b>sort de terre</b> quelque part — <b>sans aucune annonce</b> : à vous de le chercher et de le trouver sur la carte. Il s'enfonce au bout de 4 jours. Aucune icône ne le trahit — même sur une case déjà découverte : il faut tomber dessus en marchant, ou attendre que le maire le marque d'un pictogramme. Le villageois y affronte 3 salles de monstres puis un <b>boss</b> ; le vaincre rapporte un <b>équipement UNIQUE à effet permanent</b> (Croc du Roi x7, Bottes du coureur, Sac sans fond) et du fer.</li>
+                <li>👺 <b>Éclaireurs voleurs</b> : très rapides, ils filent jusqu'à la mairie, volent le coffre de clan et repartent d'où ils viennent. Tuez-les en route (touchez-les) et le butin est rendu au village ; laissez-les fuir et les ressources sont perdues.</li>
               </ul>
               <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
                 Commencer
