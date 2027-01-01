@@ -1381,9 +1381,15 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
   const viewer = isMayor ? e.mayor : e.villager;
   const near = (x: number, y: number) => dist(viewer.x, viewer.y, x, y) < LOCAL_SIGHT;
   // Caméra : fenêtre de 150 unités suivant le personnage (carte 480). La Carte du maire montre tout.
+  // Le maire peut déplacer sa caméra en glissant sur la carte (bouton Recentrer) ;
+  // le villageois reste toujours centré sur son personnage.
   const MAP = 480, VIEW_W = 150;
-  const camX = Math.max(VIEW_W / 2, Math.min(MAP - VIEW_W / 2, viewer.x));
-  const camY = Math.max(VIEW_W / 2, Math.min(MAP - VIEW_W / 2, viewer.y));
+  const canPan = isMayor && !full;
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const drag = useRef({ down: false, sx: 0, sy: 0, px: 0, py: 0, moved: false });
+  const panX = canPan ? pan.x : 0, panY = canPan ? pan.y : 0;
+  const camX = Math.max(VIEW_W / 2, Math.min(MAP - VIEW_W / 2, viewer.x + panX));
+  const camY = Math.max(VIEW_W / 2, Math.min(MAP - VIEW_W / 2, viewer.y + panY));
   const vb = full ? `0 0 ${MAP} ${MAP}` : `${camX - VIEW_W / 2} ${camY - VIEW_W / 2} ${VIEW_W} ${VIEW_W}`;
   const tiles = [];
   if (full) {
@@ -1410,19 +1416,38 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
   const seen = (x: number, y: number) => seeAll || !!full || e.revealed.has(tileKey(x, y));
 
   return (
-    <svg
-      viewBox={vb} className="h-full w-full touch-manipulation"
-      style={{ touchAction: "manipulation" }}
-      onClick={(ev) => {
-        const svg = ev.currentTarget;
-        const pt = svg.createSVGPoint();
-        pt.x = ev.clientX; pt.y = ev.clientY;
-        const ctm = svg.getScreenCTM();
-        if (!ctm) return;
-        const p = pt.matrixTransform(ctm.inverse());
-        onMapClick(Math.max(0, Math.min(480, p.x)), Math.max(0, Math.min(480, p.y)));
-      }}
-    >
+    <div className="relative h-full w-full">
+      <svg
+        viewBox={vb} className="h-full w-full"
+        style={{ touchAction: canPan ? "none" : "manipulation" }}
+        onPointerDown={(ev) => {
+          if (!canPan) return;
+          drag.current = { down: true, sx: ev.clientX, sy: ev.clientY, px: pan.x, py: pan.y, moved: false };
+        }}
+        onPointerMove={(ev) => {
+          const d = drag.current;
+          if (!d.down) return;
+          const dx = ev.clientX - d.sx, dy = ev.clientY - d.sy;
+          if (Math.abs(dx) + Math.abs(dy) > 10) d.moved = true;
+          const scale = VIEW_W / Math.max(1, ev.currentTarget.clientWidth || 1);
+          const minX = VIEW_W / 2 - viewer.x, maxX = MAP - VIEW_W / 2 - viewer.x;
+          const minY = VIEW_W / 2 - viewer.y, maxY = MAP - VIEW_W / 2 - viewer.y;
+          setPan({ x: Math.max(minX, Math.min(maxX, d.px - dx * scale)), y: Math.max(minY, Math.min(maxY, d.py - dy * scale)) });
+        }}
+        onPointerUp={() => { drag.current.down = false; }}
+        onPointerLeave={() => { drag.current.down = false; }}
+        onPointerCancel={() => { drag.current.down = false; }}
+        onClick={(ev) => {
+          if (drag.current.moved) { drag.current.moved = false; return; }
+          const svg = ev.currentTarget;
+          const pt = svg.createSVGPoint();
+          pt.x = ev.clientX; pt.y = ev.clientY;
+          const ctm = svg.getScreenCTM();
+          if (!ctm) return;
+          const p = pt.matrixTransform(ctm.inverse());
+          onMapClick(Math.max(0, Math.min(480, p.x)), Math.max(0, Math.min(480, p.y)));
+        }}
+      >
       {tiles}
 
       {/* Étiquette Montagne : seulement une fois la zone découverte (même sur la vue complète) */}
@@ -1616,7 +1641,16 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         );
       })()}
 
-    </svg>
+      </svg>
+      {canPan && (
+        <button
+          className="absolute bottom-2 right-2 z-10 rounded-full border border-white/25 bg-black/70 px-3 py-1.5 text-xs active:bg-black/90"
+          onClick={() => setPan({ x: 0, y: 0 })}
+        >
+          🏛️ Recentrer
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -2726,7 +2760,7 @@ function App() {
 
         {/* Carte */}
         <div className="relative min-h-0 flex-1">
-          <MapView e={e} role={role} onMapClick={onMapClick} pendingBuild={role === "maire" ? pendingBuild : null} />
+          <MapView key={role} e={e} role={role} onMapClick={onMapClick} pendingBuild={role === "maire" ? pendingBuild : null} />
           <div className="pointer-events-none absolute left-2 right-2 top-2 flex flex-col gap-1">
             {e.plan.length > 0 && (() => {
               const id = e.plan[0];

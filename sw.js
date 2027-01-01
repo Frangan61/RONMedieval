@@ -1,5 +1,5 @@
-const CACHE = "ronm-v40";
-const CORE = ["./", "./index.html", "./app.tsx?v=40"];
+const CACHE = "ronm-v41";
+const CORE = ["./", "./index.html", "./app.tsx?v=41"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));
 });
