@@ -256,6 +256,10 @@ const VICTORY_BONUS_VILLAGER = 10;
 const PICTO_TTL = 1440;
 const CHAT_COOLDOWN = 60;
 const REVEAL_RADIUS = 13;
+// ===== TEST (à retirer avant la mise en production) : le maire voit toute la
+// carte et tous les gisements, sans exploration. Passez à false pour retrouver
+// le brouillard normal. Le villageois, lui, explore toujours case par case. =====
+const TEST_MAYOR_SEES_ALL = true;
 const LOCAL_SIGHT = 20; // on ne voit les gisements et autels qu'autour de son personnage (aucune icône sur la carte)
 
 type BuildingId = "champ" | "atelier1" | "atelier2" | "maison" | "taverne1" | "taverne2" | "forge"
@@ -362,9 +366,7 @@ function newEngine(): Engine {
   for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) {
     if (Math.hypot(i * 10 + 5 - TOWN.x, j * 10 + 5 - TOWN.y) < 32) revealed.add(`${i},${j}`);
   }
-  // ===== TEST (à retirer avant la mise en production) : toute la carte révélée =====
-  for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) revealed.add(`${i},${j}`);
-  // ===== FIN TEST =====
+
   const clan = zeroInv();
   clan.ble = 20; // semences de départ, pour le futur champ
   // ===== TEST (à retirer avant la mise en production) : 500 de chaque ressource =====
@@ -1109,6 +1111,7 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 
 function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role: "maire" | "villageois"; onMapClick: (x: number, y: number) => void; pendingBuild: BuildingId | null; full?: boolean }) {
   const isMayor = role === "maire";
+  const seeAll = TEST_MAYOR_SEES_ALL && isMayor; // TEST (à retirer) : vision totale du maire
   const viewer = isMayor ? e.mayor : e.villager;
   const near = (x: number, y: number) => dist(viewer.x, viewer.y, x, y) < LOCAL_SIGHT;
   // Caméra : fenêtre de 150 unités suivant le personnage (carte 480). La Carte du maire montre tout.
@@ -1120,7 +1123,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
   if (full) {
     // Vue d'ensemble : seules les cases découvertes sont dessinées, avec leur couleur de terrain.
     for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) {
-      if (!e.revealed.has(`${i},${j}`)) continue;
+      if (!seeAll && !e.revealed.has(`${i},${j}`)) continue;
       tiles.push(<rect key={`t${i}-${j}`} x={i * 10} y={j * 10} width={10} height={10} fill={TERRAIN_FILL[terrainAt(i, j)][0]} />);
     }
   } else {
@@ -1129,7 +1132,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
     const j0 = Math.max(0, Math.floor((camY - VIEW_W / 2) / 10) - 1);
     const j1 = Math.min(47, Math.ceil((camY + VIEW_W / 2) / 10) + 1);
     for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
-      const revealed = e.revealed.has(`${i},${j}`);
+      const revealed = seeAll || e.revealed.has(`${i},${j}`);
       const ter = terrainAt(i, j);
       tiles.push(
         <rect key={`t${i}-${j}`} x={i * 10} y={j * 10} width={10} height={10}
@@ -1138,7 +1141,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
       );
     }
   }
-  const seen = (x: number, y: number) => !!full || e.revealed.has(tileKey(x, y));
+  const seen = (x: number, y: number) => seeAll || !!full || e.revealed.has(tileKey(x, y));
 
   return (
     <svg
@@ -1157,7 +1160,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
       {tiles}
 
       {/* Étiquette Montagne : seulement une fois la zone découverte (même sur la vue complète) */}
-      <g opacity={e.revealed.has(tileKey(408, 96)) ? 1 : 0}>
+      <g opacity={seeAll || e.revealed.has(tileKey(408, 96)) ? 1 : 0}>
         <text x={402} y={102} textAnchor="middle" fontSize={7} fill="#d8dce2">Montagne</text>
       </g>
 
@@ -1231,7 +1234,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
       {/* Chantier en cours : cadrillage en pointillés avec avancement (visible comme un bâtiment) */}
       {e.directive && (() => {
         const d = e.directive;
-        if (!full && !e.revealed.has(tileKey(d.x, d.y))) return null;
+        if (!full && !seeAll && !e.revealed.has(tileKey(d.x, d.y))) return null;
         const info = chantierInfo(d);
         const bm = chantierBuildMin(d);
         const done = Math.max(0, Math.min(1, (e.clock - (d.endsAt - bm)) / bm));
@@ -1247,7 +1250,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
 
       {/* Bâtiments placés par le maire (construction libre) */}
       {e.builds.map((b, idx) => {
-        const vis = !!full || e.revealed.has(tileKey(b.x, b.y));
+        const vis = seeAll || !!full || e.revealed.has(tileKey(b.x, b.y));
         if (!vis) return null;
         if (b.bld.startsWith("muraille")) return null; // tronçons dessinés à part (plus haut)
         if (b.bld === "champ") {
@@ -1271,9 +1274,9 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         );
       })}
 
-      {/* Gisements : visibles seulement autour du personnage (jamais d'icône sur la carte) */}
+      {/* Gisements : visibles seulement autour du personnage (TEST : le maire voit tout) */}
       {e.nodes.map((n) => {
-        const vis = near(n.x, n.y);
+        const vis = seeAll || near(n.x, n.y);
         const dead = n.stock <= 0.5;
         return (
           <g key={n.id} opacity={vis ? (dead ? 0.25 : 1) : 0}>
@@ -1283,7 +1286,7 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
       })}
 
       {ALTARS.map((a) => (
-        <g key={a.id} opacity={near(a.x, a.y) ? 1 : 0}>
+        <g key={a.id} opacity={seeAll || near(a.x, a.y) ? 1 : 0}>
           <text x={a.x} y={a.y + 3} textAnchor="middle" fontSize={7}>⛩️</text>
           <text x={a.x} y={a.y + 10} textAnchor="middle" fontSize={3.2} fill="#e0c8d8">Autel</text>
         </g>
@@ -1959,6 +1962,7 @@ function App() {
 
   const [started, setStarted] = useState(false);
   const [modal, setModal] = useState<string | null>(null);
+  const [nodeSel, setNodeSel] = useState<string | null>(null); // TEST (à retirer) : gisement consulté
 
   useEffect(() => {
     const iv = setInterval(() => {
@@ -2246,6 +2250,11 @@ function App() {
     // Chantier en cours : un clic dessus ouvre son avancement.
     if (eng.directive && dist(x, y, eng.directive.x, eng.directive.y) < 8) { setModal("chantier"); return; }
     if (bldClick(eng, x, y)) return;
+    // TEST (à retirer) : le maire peut consulter n'importe quel gisement sur la carte.
+    if (TEST_MAYOR_SEES_ALL) {
+      const n = eng.nodes.find((n) => dist(x, y, n.x, n.y) < 4);
+      if (n) { setNodeSel(n.id); setModal("gisement"); return; }
+    }
     if (wallClick(x, y)) { setModal("muraille"); return; }
   };
 
@@ -2504,6 +2513,21 @@ function App() {
             <div className="mt-1 text-[11px] text-white/50">Les pictogrammes du maire (📍⚠️⛏️), les campements gobelins et le programme de construction y sont visibles. Touchez la carte pour envoyer le villageois à cet endroit (zones connues seulement), ou le chantier en pointillés pour voir son avancement.</div>
           </Modal>
         )}
+        {/* TEST (à retirer) : fiche d'un gisement consulté par le maire sur la carte */}
+        {modal === "gisement" && (() => {
+          const n = e.nodes.find((nn) => nn.id === nodeSel);
+          if (!n) return null;
+          const empty = n.stock <= 0.5;
+          return (
+            <Modal title={`${n.icon} ${n.label}`} onClose={() => setModal(null)}>
+              <div className="text-sm">{n.label}</div>
+              <div className="mt-1 text-sm font-semibold" style={{ color: RES[n.kind].color }}>
+                {empty ? "Épuisé" : `Stock restant : ${Math.floor(n.stock)} / ${n.maxStock}`}
+              </div>
+              <div className="mt-1 text-[11px] text-white/50">Consultation directe sur la carte (TEST, à retirer). Le villageois, lui, doit marcher jusqu'au gisement pour le voir.</div>
+            </Modal>
+          );
+        })()}
 
         {/* Écran d'accueil */}
         {!started && (
@@ -2512,7 +2536,7 @@ function App() {
               <h2 className="text-xl font-bold">Maquette mobile : 1 maire + 1 villageois</h2>
               <ul className="mt-3 space-y-2 text-sm text-white/75">
                 <li>🗺️ <b>Un vrai terrain</b> : des forêts denses à l'ouest, au nord, à l'est et au sud, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer (avec des affleurements et des filons isolés ailleurs), des blés sauvages. Tout s'épuise arbre par arbre et <b>rien ne repousse</b> (seul le champ du village produit en continu) : quand une zone est vide, il faut partir plus loin — les gisements lointains sont plus riches.</li>
-                <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous.</li>
+                <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous. <b>TEST (à retirer)</b> : pour la maquette, le maire voit toute la carte et tous les gisements — touchez un gisement pour lire son stock.</li>
                 <li>🧭 <b>Exploration case par case</b> : on ne se déplace qu'à travers les zones découvertes, plus une seule case de frontière par clic. Traverser l'inconnu est impossible ; chaque nouvelle case coûte un vrai voyage.</li>
                 <li>📱 <b>Interface</b> : des boutons en bas ouvrent des fenêtres (sac, mairie, carte pour le villageois, ordres, coffre, chat pour le maire) — tout tient sur l'écran, sans défilement.</li>
                 <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel ou coffre de clan (anonyme, réservé aux constructions du maire).</li>
