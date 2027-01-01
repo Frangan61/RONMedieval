@@ -10,7 +10,7 @@ type ResKey = "bois" | "pierre" | "ble" | "fer" | "lingotFer";
 const RES: Record<ResKey, { label: string; color: string }> = {
   bois: { label: "Bois", color: "#a3702f" },
   pierre: { label: "Pierre", color: "#9aa3ad" },
-  ble: { label: "Blé", color: "#d9b53c" },
+  ble: { label: "Pain", color: "#d9b53c" },
   fer: { label: "Fer", color: "#8fa3b8" },
   lingotFer: { label: "Lingot de fer", color: "#b8c8d8" },
 };
@@ -42,7 +42,7 @@ type ResourceNode = {
 // Génération déterministe : essaims de petits gisements (une forêt = plein d'arbres).
 // Carte étoffée : les ressources couvrent tout le territoire (forêts à l'ouest, au
 // nord, à l'est et au sud, montagne de pierre au nord-est et affleurements
-// ailleurs, veines de fer profondes, blés sauvages). RIEN ne repousse : quand
+// ailleurs, veines de fer profondes, provisions de pain). RIEN ne repousse : quand
 // une zone est épuisée, il faut aller plus loin — et les gisements lointains
 // sont plus riches (stock multiplié par la distance à la mairie).
 function genNodes(): ResourceNode[] {
@@ -53,7 +53,7 @@ function genNodes(): ResourceNode[] {
     bois: { label: "Arbre", icon: "🌲", min: 14, max: 26 },
     pierre: { label: "Rocher de pierre", icon: "🪨", min: 16, max: 28 },
     fer: { label: "Filon de fer", icon: "⚙️", min: 12, max: 20 },
-    ble: { label: "Blé sauvage", icon: "🌾", min: 14, max: 24 },
+    ble: { label: "Provisions de pain", icon: "🍞", min: 14, max: 24 },
   };
   const cluster = (kind: NodeKind, cx: number, cy: number, r: number, count: number) => {
     for (let i = 0; i < count; i++) {
@@ -83,6 +83,8 @@ function genNodes(): ResourceNode[] {
   cluster("bois", 50, 260, 20, 8);
   cluster("bois", 350, 210, 16, 6);
   // Montagne nord-est : pierre ; affleurements rocheux ailleurs
+  // Chaque ressource existe en 3 couronnes : proche du village, intermédiaire, lointaine.
+  cluster("pierre", 315, 170, 14, 6); // proche (~100 de la mairie)
   cluster("pierre", 384, 66, 33, 20);
   cluster("pierre", 441, 144, 24, 15);
   cluster("pierre", 330, 380, 26, 14);
@@ -91,13 +93,14 @@ function genNodes(): ResourceNode[] {
   cluster("pierre", 470, 240, 20, 10);
   cluster("pierre", 150, 30, 18, 8);
   // Fer : veines profondes de la montagne + filons isolés
+  cluster("fer", 295, 190, 9, 3); // petit filon proche du village (~75 de la mairie)
   cluster("fer", 456, 48, 18, 10);
   cluster("fer", 354, 135, 15, 8);
   cluster("fer", 39, 432, 9, 5);
   cluster("fer", 460, 330, 14, 6);
   cluster("fer", 250, 460, 14, 5);
   cluster("fer", 480, 470, 12, 5);
-  // Blés sauvages : nourriture immédiate, avant (et avec) le champ du village
+  // Provisions de pain : nourriture immédiate, avant (et avec) le champ du village
   cluster("ble", 110, 80, 22, 10);
   cluster("ble", 300, 340, 22, 10);
   cluster("ble", 70, 460, 16, 6);
@@ -228,13 +231,14 @@ const CARRY_CAP = 10;   // ce que le personnage porte sur lui
 const CHEST_CAP = 120;  // coffre personnel, à la mairie
 const SPEED_WALK = 24;      // unités / heure de jeu (carte 480 : traverser prend ~20 h de jeu)
 const ENERGY_WORK = 15;     // /h en récolte
-const ENERGY_TRAVEL = 6;    // /h en déplacement
-const REST_RATE_TOWN = 0.5;      // énergie regagnée / min à la mairie
+const ENERGY_TRAVEL = 1.5;  // /h en déplacement : très économe, traverser toute la carte (~40 h aller-retour) coûte ~60 énergie
+const REST_RATE_TOWN = 0.0093;   // mairie : gratuit mais TRÈS lent (~3 h réelles à x1 pour 100 énergie)
 const REST_RATE_TAVERNE = [0, 1.2, 2]; // énergie regagnée / min selon le niveau de taverne (0 = pas de taverne)
-const REST_BLE_PER_ENERGY = 0.1; // repos à la taverne : 1 blé par 10 points d'énergie (mairie gratuite)
+const REST_BLE_PER_ENERGY = 0.1; // repos à la taverne : 1 pain par 10 points d'énergie (mairie gratuite)
+const EAT_ENERGY = 20;      // manger un pain de son inventaire redonne 20 d'énergie
 // Champ du village : aucune repousse automatique. Quand il est épuisé, le maire
 // paie un ressemage avec le coffre de clan pour le remplir à nouveau.
-const FIELD_RESEED_COST = 20;    // blé payés par le coffre de clan
+const FIELD_RESEED_COST = 20;    // pains payés par le coffre de clan
 const FIELD_RESEED_MIN = 45;     // durée du ressemage (moins qu'un chantier)
 // Vagues récurrentes : la première le jour 2 (annonce à 14h, attaque à 20h),
 // puis une vague tous les 3 jours, de plus en plus nombreuse et coriace.
@@ -271,7 +275,7 @@ type BuildingId = "champ" | "atelier1" | "atelier2" | "maison" | "taverne1" | "t
   | "murailleNE" | "murailleSE" | "murailleSO" | "murailleNO";
 
 const BUILDINGS: Record<BuildingId, { label: string; icon: string; need: Record<string, number>; buildMin: number; gain: string }> = {
-  champ: { label: "Champ de blé", icon: "🌾", need: { bois: 60, ble: 20 }, buildMin: 240, gain: "Nourriture : 150 blé, puis le maire le resseme pour 20 blé (45 min)" },
+  champ: { label: "Champ de blé", icon: "🌾", need: { bois: 60, ble: 20 }, buildMin: 240, gain: "Nourriture (pain) : 150 pains, puis le maire le resseme pour 20 pains (45 min)" },
   atelier1: { label: "Atelier de bûcheron (niv. 1)", icon: "🪓", need: { bois: 100, pierre: 40 }, buildMin: 120, gain: "+25% de récolte de bois" },
   atelier2: { label: "Atelier de bûcheron (niv. 2)", icon: "🪓", need: { bois: 220, pierre: 120 }, buildMin: 240, gain: "+55% de récolte de bois (remplace le niv. 1)" },
   maison: { label: "Maison", icon: "🏠", need: { bois: 30, pierre: 10 }, buildMin: 90, gain: "+5 habitants : le village grandit" },
@@ -409,7 +413,7 @@ function newEngine(): Engine {
     pictos: [],
     chat: [{
       id: 1, from: "systeme", at: 8 * 60,
-      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme, jamais repris). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. Objectif : tenir 30 jours. La horde attaquera le jour 2 à 20h00, puis toutes les 3 jours, de plus en plus forte. Rien ne repousse : ni les gisements, ni le champ (le maire peut le ressemer pour 20 blé quand il est épuisé). Se reposer à la mairie est gratuit mais lent ; la taverne est bien plus rapide mais coûte du blé (1 blé pour 10 énergie). Les zones épuisées : partez chercher plus loin (les gisements lointains sont plus riches).",
+      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme, jamais repris). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. Objectif : tenir 30 jours. La horde attaquera le jour 2 à 20h00, puis toutes les 3 jours, de plus en plus forte. Rien ne repousse : ni les gisements, ni le champ (le maire peut le ressemer pour 20 pains quand il est épuisé). Se reposer à la mairie est gratuit mais très lent (~3 h réelles à x1) ; la taverne est bien plus rapide mais coûte du pain (1 pain pour 10 énergie). Marcher coûte très peu d'énergie ; mangez un pain (bouton 🍞, même en marchant) pour +20 énergie. Les zones épuisées : partez chercher plus loin (les gisements lointains sont plus riches).",
     }],
     lastVillagerMsg: -9999,
     goblins: [],
@@ -660,11 +664,11 @@ function stepVillager(e: Engine, dtMin: number) {
       const rate = tavern ? REST_RATE_TAVERNE[e.taverneLevel] : REST_RATE_TOWN;
       const gain = Math.min(100 - v.energy, rate * dtMin);
       if (tavern) {
-        // La taverne est payante : 1 blé / 10 énergie. La mairie reste gratuite.
+        // La taverne est payante : 1 pain / 10 énergie. La mairie reste gratuite.
         const cost = gain * REST_BLE_PER_ENERGY;
         const dispo = v.inv.ble + v.chest.ble;
         if (gain > 0 && dispo < cost) {
-          v.status = "Plus de blé pour payer la taverne ! Le repos y coûte 1 blé / 10 énergie : récoltez du blé, ou reposez-vous gratuitement à la mairie (plus lent).";
+          v.status = "Plus de pain pour payer la taverne ! Le repos y coûte 1 pain / 10 énergie : récoltez du pain, mangez-en (🍞), ou reposez-vous gratuitement à la mairie (très lent).";
           return;
         }
         if (cost > 0) {
@@ -676,8 +680,8 @@ function stepVillager(e: Engine, dtMin: number) {
       v.energy = Math.min(100, v.energy + gain);
       v.hp = Math.min(100, v.hp + (8 / 60) * dtMin);
       v.status = tavern
-        ? `Repos à la taverne (niv. ${e.taverneLevel}) : +${rate} énergie/min (coûte 1 blé / 10 énergie).`
-        : "Repos à la mairie : +0,5 énergie/min, gratuit mais lent. Une taverne ira bien plus vite (contre du blé).";
+        ? `Repos à la taverne (niv. ${e.taverneLevel}) : +${rate} énergie/min (coûte 1 pain / 10 énergie).`
+        : "Repos à la mairie : gratuit mais très lent (~3 h réelles à x1 pour tout récupérer). Mangez du pain (🍞) pour récupérer en route.";
     }
     return;
   }
@@ -944,8 +948,8 @@ function stepMayor(e: Engine, dtMin: number) {
     const b = { bld: e.directive.bld as BuildingId, x: e.directive.x, y: e.directive.y };
     if (b.bld === "champ") {
       e.builds.push(b);
-      e.nodes.push({ id: `champ-${e.nextId++}`, label: "Champ du village", kind: "ble", x: b.x, y: b.y, stock: 150, maxStock: 150, icon: "🌾", regen: 0 });
-      pushLog(e, "🌱 Le champ de blé du village est planté ! Il ne repousse pas tout seul : le maire le ressera pour 20 blé quand il sera épuisé.");
+      e.nodes.push({ id: `champ-${e.nextId++}`, label: "Champ du village", kind: "ble", x: b.x, y: b.y, stock: 150, maxStock: 150, icon: "🍞", regen: 0 });
+      pushLog(e, "🌱 Le champ du village est planté ! Il ne repousse pas tout seul : le maire le ressera pour 20 pains quand il sera épuisé.");
     } else if (b.bld === "atelier1") {
       e.builds.push(b);
       e.atelierLevel = 1;
@@ -1073,7 +1077,7 @@ function contextAction(e: Engine): CtxAction {
       best = { kind: "rest", label: e.taverneLevel > 0 ? "Se reposer (à la taverne, + rapide)" : "Se reposer à la mairie" };
     }
   }
-  // Taverne : repos rapide si on est à côté (et s'il reste du blé pour payer)
+  // Taverne : repos rapide si on est à côté (et s.il reste du pain pour payer)
   const tavern = e.taverneLevel > 0 ? e.builds.find((b) => b.bld === "taverne1" || b.bld === "taverne2") : null;
   if (tavern && v.inv.ble + v.chest.ble >= 1 && dist(v.x, v.y, tavern.x, tavern.y) < 5 && dist(v.x, v.y, tavern.x, tavern.y) < bestD) {
     bestD = dist(v.x, v.y, tavern.x, tavern.y);
@@ -1465,7 +1469,7 @@ function TavernCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => 
     <div className="border-t border-white/10 bg-amber-950/60 px-3 py-2">
       <div className="mb-1 text-[11px] font-semibold text-amber-200">🍺 Taverne (niv. {e.taverneLevel})</div>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-white/70">Repos ici : +{rate} énergie/min (santé remontée aussi). Coûte 1 blé / 10 énergie. Gratuit à la mairie, mais 4× plus lent.</span>
+        <span className="text-[11px] text-white/70">Repos ici : +{rate} énergie/min (santé remontée aussi). Coûte 1 pain / 10 énergie. À la mairie : gratuit mais très lent (~3 h réelles à x1).</span>
         <button className="shrink-0 rounded-lg bg-emerald-800/80 px-3 py-2 text-[11px] text-white active:bg-emerald-700" onClick={() => act("rest")}>Se reposer</button>
       </div>
     </div>
@@ -1480,7 +1484,7 @@ function VillagerBuildingCard({ e }: { e: Engine }) {
   const extra = b.bld === "champ"
     ? (() => {
       const n = e.nodes.find((n) => n.kind === "ble" && n.x === b.x && n.y === b.y);
-      return n ? ` Stock actuel : ${Math.floor(n.stock)} blé.` : "";
+      return n ? ` Stock actuel : ${Math.floor(n.stock)} pains.` : "";
     })()
     : b.bld === "maison"
       ? ` Population du village : ${2 + e.builds.filter((x) => x.bld === "maison").length * 5}.`
@@ -1694,18 +1698,18 @@ function BuildingCard({ e, act, idx, close }: { e: Engine; act: (a: string, payl
       <div className="text-xs text-white/80">{def.gain}.</div>
       {b.bld === "champ" && stockNode && (
         <div className="mt-1 text-xs">
-          Stock actuel : {Math.floor(stockNode.stock)} blé (aucune repousse : à ressemer quand c'est épuisé).
+          Stock actuel : {Math.floor(stockNode.stock)} pains (aucune repousse : à ressemer quand c'est épuisé).
           {e.fieldReseedAt > 0 ? (
             <div className="mt-1 text-amber-300">🌾 Ressemage en cours : terminé à {clockLabel(e.fieldReseedAt)} ({Math.max(0, Math.ceil(e.fieldReseedAt - e.clock))} min).</div>
           ) : stockNode.stock <= 0.5 && (
             <button className="mt-2 w-full rounded-lg bg-emerald-800/70 px-3 py-2 text-xs text-white active:bg-emerald-700 disabled:opacity-40"
               disabled={e.clan.ble < FIELD_RESEED_COST}
               onClick={() => act("reseedField")}>
-              🌾 Ressemer le champ ({FIELD_RESEED_COST} blé · {FIELD_RESEED_MIN} min)
+              🌾 Ressemer le champ ({FIELD_RESEED_COST} pains · {FIELD_RESEED_MIN} min)
             </button>
           )}
           {stockNode.stock <= 0.5 && e.fieldReseedAt === 0 && e.clan.ble < FIELD_RESEED_COST && (
-            <div className="mt-1 text-[11px] text-red-300">Il manque {FIELD_RESEED_COST - Math.floor(e.clan.ble)} blé au coffre de clan.</div>
+            <div className="mt-1 text-[11px] text-red-300">Il manque {FIELD_RESEED_COST - Math.floor(e.clan.ble)} pains au coffre de clan.</div>
           )}
         </div>
       )}
@@ -1853,7 +1857,7 @@ function OrderCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => v
   const presets: { label: string; order: string }[] = [
     { label: "🪵 Bois", order: "Récoltez du bois" },
     { label: "🪨 Pierre", order: "Récoltez de la pierre" },
-    { label: "🌾 Blé", order: "Récoltez du blé" },
+    { label: "🍞 Pain", order: "Récoltez du pain" },
     { label: "⚙️ Fer", order: "Récoltez du fer" },
     { label: "🔨 Forgez", order: "Forgez des armes" },
     { label: "🛡️ Défense", order: "Préparez-vous à l'attaque" },
@@ -2060,6 +2064,15 @@ function App() {
         break;
       }
       case "rest": v.task = { kind: "rest" }; break;
+      case "eatBread": {
+        // Manger un pain de son inventaire (possible en marchant) : +20 énergie.
+        if (v.inv.ble < 1) { v.status = "Aucun pain sur vous. Récoltez des provisions de pain (🍞) et gardez-en pour la route."; break; }
+        if (v.energy >= 100) { v.status = "Vous êtes en pleine forme : gardez le pain pour la route."; break; }
+        v.inv.ble -= 1;
+        v.energy = Math.min(100, v.energy + EAT_ENERGY);
+        v.status = `Vous mangez un pain : +${EAT_ENERGY} énergie (${Math.floor(v.inv.ble)} restant(s) sur vous).`;
+        break;
+      }
       case "stop": v.task = { kind: "idle" }; break;
       case "craft": actCraft(eng, payload as CraftRecipe); break;
       case "deposit": {
@@ -2211,11 +2224,11 @@ function App() {
         if (!champ || !node) { m.status = "Aucun champ construit."; break; }
         if (eng.fieldReseedAt > 0) { m.status = "Le ressemage est déjà en cours."; break; }
         if (node.stock > 0.5) { m.status = "Le champ n'est pas encore épuisé : inutile de le ressemer."; break; }
-        if (eng.clan.ble < FIELD_RESEED_COST) { m.status = `Il manque ${FIELD_RESEED_COST - Math.floor(eng.clan.ble)} blé au coffre de clan pour ressemer le champ.`; break; }
+        if (eng.clan.ble < FIELD_RESEED_COST) { m.status = `Il manque ${FIELD_RESEED_COST - Math.floor(eng.clan.ble)} pains au coffre de clan pour ressemer le champ.`; break; }
         eng.clan.ble -= FIELD_RESEED_COST;
         eng.fieldReseedAt = eng.clock + FIELD_RESEED_MIN;
-        m.status = `Ressemage lancé (20 blé) : le champ sera plein à ${clockLabel(eng.fieldReseedAt)}.`;
-        pushLog(eng, `🌾 Le maire a fait ressemer le champ (${FIELD_RESEED_COST} blé du coffre de clan, ${FIELD_RESEED_MIN} min).`);
+        m.status = `Ressemage lancé (20 pains) : le champ sera plein à ${clockLabel(eng.fieldReseedAt)}.`;
+        pushLog(eng, `🌾 Le maire a fait ressemer le champ (${FIELD_RESEED_COST} pains du coffre de clan, ${FIELD_RESEED_MIN} min).`);
         break;
       }
       case "repairWall": {
@@ -2437,6 +2450,7 @@ function App() {
                 {ctx.kind === "none" ? ctx.label : `▶ ${ctx.label}`}
               </button>
               <button className="rounded-xl bg-white/10 px-4 text-sm active:bg-white/20" onClick={() => act("stop")}>✋</button>
+              <button className="rounded-xl bg-amber-800/70 px-4 text-sm active:bg-amber-700 disabled:opacity-40" disabled={e.villager.inv.ble < 1 || e.villager.energy >= 100} onClick={() => act("eatBread")}>🍞</button>
               <button className="rounded-xl bg-emerald-800/70 px-4 text-sm active:bg-emerald-700 disabled:opacity-40" disabled={dist(e.villager.x, e.villager.y, TOWN.x, TOWN.y) >= 9 && !e.builds.some((b) => (b.bld === "taverne1" || b.bld === "taverne2") && dist(e.villager.x, e.villager.y, b.x, b.y) < 5)} onClick={() => act("rest")}>😴</button>
             </div>
           ) : (
@@ -2595,13 +2609,13 @@ function App() {
             <div className="w-full max-w-md rounded-xl border border-white/15 bg-stone-900 p-5 shadow-2xl">
               <h2 className="text-xl font-bold">Maquette mobile : 1 maire + 1 villageois</h2>
               <ul className="mt-3 space-y-2 text-sm text-white/75">
-                <li>🗺️ <b>Un vrai terrain</b> : des forêts denses à l'ouest, au nord, à l'est et au sud, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer (avec des affleurements et des filons isolés ailleurs), des blés sauvages. Tout s'épuise arbre par arbre et <b>rien ne repousse</b> — même le champ : quand il est vide, le maire peut le <b>ressemer pour 20 blé</b> (45 min). Quand une zone est vide, il faut partir plus loin — les gisements lointains sont plus riches.</li>
+                <li>🗺️ <b>Un vrai terrain</b> : des forêts denses à l'ouest, au nord, à l'est et au sud, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer (avec des affleurements et des filons isolés ailleurs), des provisions de pain. Chaque ressource existe en <b>3 couronnes</b> : proche du village, un peu plus loin, et au plus loin (plus riche). Tout s'épuise et <b>rien ne repousse</b> — même le champ : quand il est vide, le maire peut le <b>ressemer pour 20 pains</b> (45 min).</li>
                 <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous. <b>TEST (à retirer)</b> : pour la maquette, le maire voit toute la carte et tous les gisements — touchez un gisement pour lire son stock.</li>
                 <li>🧭 <b>Exploration case par case</b> : on ne se déplace qu'à travers les zones découvertes, plus une seule case de frontière par clic. Traverser l'inconnu est impossible ; chaque nouvelle case coûte un vrai voyage.</li>
                 <li>📱 <b>Interface</b> : des boutons en bas ouvrent des fenêtres (sac, mairie, carte pour le villageois, ordres, coffre, chat pour le maire) — tout tient sur l'écran, sans défilement.</li>
                 <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel ou coffre de clan (anonyme, réservé aux constructions du maire).</li>
                 <li>🏗️ <b>Construction libre</b> : le maire choisit un bâtiment dans 📜 Ordres (payé avec le coffre de clan), puis touche la carte pour le placer où il veut. Maisons, champ et tavernes restent dans l'enceinte du village (cercle en pointillés autour de la mairie) ; l'atelier de bûcheron peut sortir des murs, près des forêts.</li>
-                <li>🍺 <b>Tavernes</b> : le repos à la mairie est <b>gratuit mais lent</b> (+0,5 énergie/min) ; une taverne (puis sa niveau 2) récupère l'énergie bien plus vite, mais <b>coûte du blé</b> (1 blé pour 10 énergie).</li>
+                <li>🍞 <b>Énergie</b> : marcher coûte très peu ; récolter fatigue. Mangez un <b>pain</b> de votre inventaire (bouton 🍞, même en marchant) pour +20 énergie. Le repos à la mairie est <b>gratuit mais très lent</b> (~3 h réelles à x1 pour 100 énergie) ; une taverne (puis sa niveau 2) récupère l'énergie bien plus vite, mais <b>coûte du pain</b> (1 pain pour 10 énergie).</li>
                 <li>🧱 <b>Muraille</b> : 4 tronçons indépendants (nord-est, sud-est, sud-ouest, nord-ouest) formant un cercle de 14 cases de diamètre, percé de 4 portes (nord, est, sud, ouest). Impossible de traverser un tronçon : habitants comme gobelins passent par les portes... mais la horde peut aussi casser un tronçon pour entrer. Le maire clique un tronçon (ou la carte près du mur) pour le réparer (pierre) ou le renforcer au niveau 2. Chaque tronçon offre 4 <b>emplacements prédéfinis de tours de guet</b> (2 côté portes, 2 répartis sur l'arc) : une tour décoche des flèches sur les gobelins à portée, et se renforce (portée, dégâts, cadence).</li>
                 <li>😴 <b>Épuisement</b> : à énergie 0, toutes les actions continuent mais 3× plus lentement. Repos à la mairie ou à la taverne pour récupérer.</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
