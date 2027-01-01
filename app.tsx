@@ -267,9 +267,9 @@ const DUNGEON_MOB_DPS = 5;   // dégâts/heure infligés au villageois (salles)
 const DUNGEON_BOSS_DPS = 11; // dégâts/heure infligés par le boss
 const DUNGEON_DURATION_MIN = 4 * 1440;
 const DUNGEON_DEFS = [
-  { day: 6, name: "Tertre des Ombres", boss: "Chef de guerre Gobz", x: 120, y: 90, loot: "crocRoi", desc: "Une butte moussue s'est soulevée : une entrée béante descend sous terre." },
-  { day: 13, name: "Crypte Oubliée", boss: "Nécromant Grib", x: 400, y: 400, loot: "bottes", desc: "Une crypte ancienne a jailli du sol ; l'air glacial en sort en souffles." },
-  { day: 20, name: "Antre du Ver de Pierre", boss: "Ver de Pierre ancien", x: 70, y: 380, loot: "sac", desc: "Le sol s'est fendu : un tunnel gigantesque plonge vers des galeries." },
+  { minDay: 4, maxDay: 8, name: "Tertre des Ombres", boss: "Chef de guerre Gobz", x: 120, y: 90, loot: "crocRoi", desc: "Une butte moussue s'est soulevée : une entrée béante descend sous terre." },
+  { minDay: 11, maxDay: 15, name: "Crypte Oubliée", boss: "Nécromant Grib", x: 400, y: 400, loot: "bottes", desc: "Une crypte ancienne a jailli du sol ; l'air glacial en sort en souffles." },
+  { minDay: 18, maxDay: 22, name: "Antre du Ver de Pierre", boss: "Ver de Pierre ancien", x: 70, y: 380, loot: "sac", desc: "Le sol s'est fendu : un tunnel gigantesque plonge vers des galeries." },
 ];
 const ARTIFACTS: Record<string, { icon: string; label: string; desc: string }> = {
   crocRoi: { icon: "🗡️", label: "Croc du Roi gobelin", desc: "Dégâts x7 au lieu de x4,5 (remplace l'épée en fer)" },
@@ -421,6 +421,7 @@ type Engine = {
   raidDay: number;      // dernier jour où un raid d'éclaireurs a été tiré
   dungeon: Dungeon | null; // donjon actuellement sorti de terre (null = aucun)
   dungeonIdx: number;      // nombre de donjons déjà apparus
+  dungeonAt: number;       // heure de jeu d'apparition du prochain donjon (jour tiré au hasard dans sa fenêtre)
   artifacts: string[];     // équipements uniques obtenus (ids dans ARTIFACTS)
   dayEventId: string;   // événement du jour (id dans DAY_EVENTS)
   dayEventDay: number;  // jour de l'événement courant
@@ -488,6 +489,7 @@ function newEngine(): Engine {
     raidDay: 1,
     dungeon: null,
     dungeonIdx: 0,
+    dungeonAt: (3 + Math.floor(Math.random() * 5)) * 1440 + 8 * 60, // 1er donjon : un jour entre le 4 et le 8, à 8h00
     artifacts: [],
     dayEventId: "calme",
     dayEventDay: 1,
@@ -627,14 +629,17 @@ function tick(e: Engine, dtMin: number) {
   }
   e.raiders = e.raiders.filter((r) => r.phase !== "gone");
 
-  // Donjons : ils sortent de terre à des dates fixes, en SILENCE (aucune annonce :
-  // c'est aux joueurs de le chercher et de le trouver sur la carte), puis
-  // s'enfoncent au bout de 4 jours. Aucune icône ne les trahit : on ne les voit
-  // qu'en s'approchant (ou quand le maire les marque d'un pictogramme).
-  if (e.dungeonIdx < DUNGEON_DEFS.length && !e.dungeon && dayNow === DUNGEON_DEFS[e.dungeonIdx].day && e.clock % 1440 >= 8 * 60) {
+  // Donjons : ils sortent de terre à une heure tirée au hasard dans une fenêtre de
+  // jours (en SILENCE : aucune annonce, c'est aux joueurs de le chercher et de le
+  // trouver sur la carte), puis s'enfoncent au bout de 4 jours. Aucune icône ne
+  // les trahit : on ne les voit qu'en s'approchant (ou quand le maire les marque
+  // d'un pictogramme).
+  if (e.dungeonIdx < DUNGEON_DEFS.length && !e.dungeon && e.clock >= e.dungeonAt) {
     const def = DUNGEON_DEFS[e.dungeonIdx];
     e.dungeon = { idx: e.dungeonIdx, x: def.x, y: def.y, spawnedAt: e.clock, expiresAt: e.clock + DUNGEON_DURATION_MIN, progress: 0, roomHp: 0, bossHp: 0, lootTaken: false };
     e.dungeonIdx++;
+    const nd = DUNGEON_DEFS[e.dungeonIdx];
+    e.dungeonAt = nd ? (nd.minDay - 1 + Math.floor(Math.random() * (nd.maxDay - nd.minDay + 1))) * 1440 + 8 * 60 : Infinity;
   }
   if (e.dungeon && e.clock >= e.dungeon.expiresAt) {
     pushLog(e, `🕳️ Le donjon ${DUNGEON_DEFS[e.dungeon.idx].name} s'est refermé sans être exploré...`);
@@ -3013,7 +3018,7 @@ function App() {
                 <li>🧟 <b>Objectif</b> : tenir un mois, jusqu'à la fin du jour 30. Le jour 2 à 14h00, des <b>campements gobelins</b> apparaissent sur la carte : on voit d'où la vague va arriver, elle attaque à 20h00. Puis les vagues reviennent <b>toutes les 3 jours</b>, de plus en plus nombreuses et coriaces (camps à des endroits différents). Murailles réparées, tours de guet renforcées et armes forgées sont la clé. Si le maire meurt, tout le monde perd.</li>
                 <li>📅 <b>Événements quotidiens</b> : chaque matin apporte son tirage (pluie, marché exceptionnel, tournée générale, journée fertile...), annoncé dans le bandeau et le chat.</li>
                 <li>👺 <b>Éclaireurs et tribut</b> : entre les vagues, des éclaireurs gobelins tentent de voler le coffre de clan — touchez-les pour les intercepter et récupérer le butin. Avant une attaque, le maire peut aussi <b>payer un tribut</b> (pains + pierre, de plus en plus cher) pour que la vague fasse demi-tour.</li>
-                <li>🕳️ <b>Donjons</b> : plusieurs fois dans le mois, un donjon <b>sort de terre</b> quelque part — <b>sans aucune annonce</b> : à vous de le chercher et de le trouver sur la carte. Il s'enfonce au bout de 4 jours. Aucune icône ne le trahit — même sur une case déjà découverte : il faut tomber dessus en marchant, ou attendre que le maire le marque d'un pictogramme. Le villageois y affronte 3 salles de monstres puis un <b>boss</b> ; le vaincre rapporte un <b>équipement UNIQUE à effet permanent</b> (Croc du Roi x7, Bottes du coureur, Sac sans fond) et du fer.</li>
+                <li>🕳️ <b>Donjons</b> : trois fois dans le mois, un donjon <b>sort de terre</b> quelque part — un jour tiré au hasard dans une fenêtre (entre les jours 4 et 8, puis 11 et 15, puis 18 et 22), <b>sans aucune annonce</b> : à vous de le chercher et de le trouver sur la carte. Il s'enfonce au bout de 4 jours. Aucune icône ne le trahit — même sur une case déjà découverte : il faut tomber dessus en marchant, ou attendre que le maire le marque d'un pictogramme. Le villageois y affronte 3 salles de monstres puis un <b>boss</b> ; le vaincre rapporte un <b>équipement UNIQUE à effet permanent</b> (Croc du Roi x7, Bottes du coureur, Sac sans fond) et du fer.</li>
                 <li>👺 <b>Éclaireurs voleurs</b> : très rapides, ils filent jusqu'à la mairie, volent le coffre de clan et repartent d'où ils viennent. Tuez-les en route (touchez-les) et le butin est rendu au village ; laissez-les fuir et les ressources sont perdues.</li>
               </ul>
               <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
