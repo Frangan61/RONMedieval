@@ -39,42 +39,63 @@ type ResourceNode = {
   stock: number; maxStock: number; icon: string; regen: number;
 };
 
-// Génération déterministe : essaims de petits gisements (une forêt = plein d'arbres)
+// Génération déterministe : essaims de petits gisements (une forêt = plein d'arbres).
+// Carte étoffée : les ressources couvrent tout le territoire (forêts à l'ouest, au
+// nord, à l'est et au sud, montagne de pierre au nord-est et affleurements
+// ailleurs, veines de fer profondes, blés sauvages). Tout repousse lentement :
+// le village peut tenir un mois.
 function genNodes(): ResourceNode[] {
   let seed = 42;
   const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
   const nodes: ResourceNode[] = [];
-  const meta: Record<NodeKind, { label: string; icon: string; min: number; max: number }> = {
-    bois: { label: "Arbre", icon: "🌲", min: 8, max: 14 },
-    pierre: { label: "Rocher de pierre", icon: "🪨", min: 10, max: 16 },
-    fer: { label: "Filon de fer", icon: "⚙️", min: 8, max: 12 },
-    ble: { label: "Blé", icon: "🌾", min: 10, max: 14 },
+  const meta: Record<NodeKind, { label: string; icon: string; min: number; max: number; regen: number }> = {
+    bois: { label: "Arbre", icon: "🌲", min: 8, max: 14, regen: 1.5 },
+    pierre: { label: "Rocher de pierre", icon: "🪨", min: 10, max: 16, regen: 0.6 },
+    fer: { label: "Filon de fer", icon: "⚙️", min: 8, max: 12, regen: 0.4 },
+    ble: { label: "Blé sauvage", icon: "🌾", min: 10, max: 14, regen: 2 },
   };
   const cluster = (kind: NodeKind, cx: number, cy: number, r: number, count: number) => {
     for (let i = 0; i < count; i++) {
       const a = rnd() * Math.PI * 2;
       const rr = Math.sqrt(rnd()) * r;
+      const x = Math.max(1, Math.min(479, cx + Math.cos(a) * rr));
+      const y = Math.max(1, Math.min(479, cy + Math.sin(a) * rr * 0.9));
+      if (Math.hypot(x - TOWN.x, y - TOWN.y) < 44) continue; // abords de la mairie dégagés
       const stock = meta[kind].min + Math.floor(rnd() * (meta[kind].max - meta[kind].min));
       nodes.push({
-        id: `${kind}-${nodes.length}`, label: meta[kind].label, kind,
-        x: Math.max(1, Math.min(479, cx + Math.cos(a) * rr)),
-        y: Math.max(1, Math.min(479, cy + Math.sin(a) * rr * 0.9)),
-        stock, maxStock: stock, icon: meta[kind].icon, regen: 0,
+        id: `${kind}-${nodes.length}`, label: meta[kind].label, kind, x, y,
+        stock, maxStock: stock, icon: meta[kind].icon, regen: meta[kind].regen,
       });
     }
   };
-  // Forêts (ouest, sud, bosquet nord)
+  // Forêts : ouest et sud (historiques), plus est, sud-est, nord-ouest, bosquets proches
   cluster("bois", 72, 144, 63, 64);
   cluster("bois", 135, 402, 42, 30);
   cluster("bois", 231, 48, 33, 24);
-  // Montagne nord-est : pierre
+  cluster("bois", 420, 300, 40, 28);
+  cluster("bois", 380, 440, 36, 22);
+  cluster("bois", 40, 30, 30, 14);
+  cluster("bois", 250, 430, 30, 14);
+  cluster("bois", 300, 180, 22, 10);
+  cluster("bois", 150, 260, 26, 12);
+  cluster("bois", 50, 260, 20, 8);
+  cluster("bois", 350, 210, 16, 6);
+  cluster("ble", 210, 330, 16, 6);
+  // Montagne nord-est : pierre ; affleurements rocheux ailleurs
   cluster("pierre", 384, 66, 33, 20);
   cluster("pierre", 441, 144, 24, 15);
-  // Montagne : veines de fer (profondes)
+  cluster("pierre", 330, 380, 26, 14);
+  cluster("pierre", 60, 330, 22, 10);
+  cluster("pierre", 200, 90, 18, 8);
+  // Fer : veines profondes de la montagne + filons isolés
   cluster("fer", 456, 48, 18, 10);
   cluster("fer", 354, 135, 15, 8);
-  // Un filon isolé au sud-ouest, loin de tout
   cluster("fer", 39, 432, 9, 5);
+  cluster("fer", 460, 330, 14, 6);
+  // Blés sauvages : nourriture immédiate, avant (et avec) le champ du village
+  cluster("ble", 110, 80, 22, 10);
+  cluster("ble", 300, 340, 22, 10);
+  cluster("ble", 70, 460, 16, 6);
   return nodes;
 }
 
@@ -89,12 +110,12 @@ const ALTARS = [
 const TOWN = { x: 240, y: 240 };
 // La forge n'est plus fixe : c'est un bâtiment que le maire construit, puis
 // dans lequel il débloque les recettes une par une (voir UNLOCK_COST).
-// Campements gobelins : apparaissent sur la carte à l'annonce (jour 2, 14h),
-// dans la montagne au nord-est. Chacun spawn sa propre troupe à 20h00.
-const GOB_CAMPS = [
-  { id: "c1", x: 452, y: 96, n: 3 },
-  { id: "c2", x: 478, y: 152, n: 2 },
-  { id: "c3", x: 414, y: 148, n: 2 },
+// Campements gobelins : chaque vague installe 3 camps dans des zones connues
+// (montagne nord-est, mais aussi pourtour de la carte selon les vagues).
+const CAMP_ZONES = [
+  { x: 452, y: 96 }, { x: 478, y: 152 }, { x: 414, y: 148 },
+  { x: 60, y: 60 }, { x: 30, y: 390 }, { x: 450, y: 420 },
+  { x: 240, y: 18 }, { x: 18, y: 120 },
 ];
 
 // Zone du village : cercle de 14 cases de diamètre (rayon 70) autour de la mairie.
@@ -204,9 +225,25 @@ const ENERGY_WORK = 15;     // /h en récolte
 const ENERGY_TRAVEL = 6;    // /h en déplacement
 const REST_RATE_TOWN = 0.5;      // énergie regagnée / min à la mairie
 const REST_RATE_TAVERNE = [0, 1.2, 2]; // énergie regagnée / min selon le niveau de taverne (0 = pas de taverne)
-const WAVE_WARN = 1440 + 14 * 60;   // jour 2, 14h00
-const WAVE_START = 1440 + 20 * 60;  // jour 2, 20h00
-const VICTORY_AT = 3 * 1440;        // fin du jour 3
+// Vagues récurrentes : la première le jour 2 (annonce à 14h, attaque à 20h),
+// puis une vague tous les 3 jours, de plus en plus nombreuse et coriace.
+const WAVE_FIRST_DAY = 2;
+const WAVE_EVERY_DAYS = 3;
+const WAVE_WARN_H = 14;
+const WAVE_START_H = 20;
+const VICTORY_AT = 30 * 1440;       // une partie parfaite dure un mois
+function waveIndexAt(clock: number): number {
+  const day = Math.floor(clock / 1440) + 1;
+  if (day < WAVE_FIRST_DAY) return -1;
+  return Math.floor((day - WAVE_FIRST_DAY) / WAVE_EVERY_DAYS);
+}
+function campsForWave(n: number) {
+  return [0, 1, 2].map((i) => {
+    const z = CAMP_ZONES[(n * 2 + i) % CAMP_ZONES.length];
+    return { id: `z${i}`, x: z.x, y: z.y };
+  });
+}
+function campSize(n: number, ci: number): number { return [3, 2, 2][ci] + n; }
 const MAYOR_PAY_PER_DAY = 5;
 const VICTORY_BONUS_MAYOR = 50;
 const VICTORY_BONUS_VILLAGER = 10;
@@ -300,6 +337,8 @@ type Engine = {
   chat: ChatMsg[];
   lastVillagerMsg: number;
   goblins: Goblin[];
+  camps: { id: string; x: number; y: number }[];
+  waveIdx: number;
   waveState: "none" | "warned" | "active" | "repulsed";
   revealed: Set<string>;
   log: { id: number; text: string; at: number }[];
@@ -352,10 +391,12 @@ function newEngine(): Engine {
     pictos: [],
     chat: [{
       id: 1, from: "systeme", at: 8 * 60,
-      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. La horde attaquera le jour 2 à 20h00.",
+      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. Objectif : tenir 30 jours. La horde attaquera le jour 2 à 20h00, puis toutes les 3 jours, de plus en plus forte. Les forêts, rochers, filons et blés sauvages repoussent lentement.",
     }],
     lastVillagerMsg: -9999,
     goblins: [],
+    camps: [],
+    waveIdx: -1,
     waveState: "none",
     revealed,
     log: [],
@@ -428,22 +469,30 @@ function tick(e: Engine, dtMin: number) {
     if (n.regen > 0 && n.stock < n.maxStock) n.stock = Math.round(Math.min(n.maxStock, n.stock + (n.regen / 60) * dtMin) * 1000) / 1000;
   }
 
-  // Vagues
-  if (e.waveState === "none" && e.clock >= WAVE_WARN) {
-    e.waveState = "warned";
-    pushLog(e, "⚠️ Des campements gobelins sont apparus dans la montagne ! Attaque à 20h00.");
-    pushChat(e, "systeme", "⚠️ Des campements gobelins sont apparus sur la carte (montagne, nord-est) : la horde attaquera à 20h00. Préparez-vous (arme conseillée).");
-  }
-  if (e.waveState === "warned" && e.clock >= WAVE_START) {
-    e.waveState = "active";
-    e.goblins = GOB_CAMPS.flatMap((c, ci) =>
-      Array.from({ length: c.n }, (_, i) => ({ id: `g${ci}-${i}`, x: c.x, y: c.y + i * 3, hp: 35 }))
-    );
-    pushLog(e, "🧟 La horde quitte ses campements et descend sur le village !");
+  // Vagues récurrentes : jour 2 puis toutes les 3 jours, de plus en plus fortes.
+  const wn = waveIndexAt(e.clock);
+  if (wn >= 0) {
+    const waveDay = WAVE_FIRST_DAY + wn * WAVE_EVERY_DAYS;
+    const warnAt = (waveDay - 1) * 1440 + WAVE_WARN_H * 60;
+    const startAt = (waveDay - 1) * 1440 + WAVE_START_H * 60;
+    if (e.waveState === "none" && e.waveIdx < wn && e.clock >= warnAt && e.clock < startAt) {
+      e.waveIdx = wn;
+      e.camps = campsForWave(wn);
+      e.waveState = "warned";
+      pushLog(e, `⚠️ Des campements gobelins sont apparus ! Vague ${wn + 1} : attaque à 20h00.`);
+      pushChat(e, "systeme", `⚠️ Des campements gobelins sont apparus sur la carte : la vague ${wn + 1} attaquera à 20h00. Elles reviennent toutes les ${WAVE_EVERY_DAYS} jours, de plus en plus fortes. Préparez-vous (arme et tours conseillées).`);
+    }
+    if (e.waveState === "warned" && e.waveIdx === wn && e.clock >= startAt) {
+      e.waveState = "active";
+      e.goblins = e.camps.flatMap((c, ci) =>
+        Array.from({ length: campSize(wn, ci) }, (_, i) => ({ id: `g${wn}-${ci}-${i}`, x: c.x, y: c.y + i * 3, hp: 35 + wn * 8 }))
+      );
+      pushLog(e, `🧟 La vague ${wn + 1} quitte ses campements et descend sur le village !`);
+    }
   }
 
   if (e.clock >= VICTORY_AT) {
-    e.endState = { result: "victory", reason: "Le village a survécu jusqu'à la fin du jour 3." };
+    e.endState = { result: "victory", reason: "Le village a survécu un mois entier (jusqu'à la fin du jour 30)." };
     return;
   }
 
@@ -526,8 +575,8 @@ function steerAroundWall(e: Engine, pos: { x: number; y: number }, tx: number, t
 function removeGoblin(e: Engine, id: string, cause: string) {
   e.goblins = e.goblins.filter((x) => x.id !== id);
   if (e.goblins.length === 0 && e.waveState === "active") {
-    e.waveState = "repulsed";
-    pushLog(e, `🎉 La horde a été repoussée (${cause}) ! Le village est sauf... pour cette fois.`);
+    e.waveState = "none"; // la vague suivante reviendra dans 3 jours
+    pushLog(e, `🎉 La vague a été repoussée (${cause}) ! Le village est sauf... jusqu'à la prochaine.`);
   }
 }
 
@@ -1245,8 +1294,8 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         <text x={e.villager.x} y={e.villager.y - 4} textAnchor="middle" fontSize={3.6} fill="#5ab0f0">Vous</text>
       </g>
 
-      {/* Campements gobelins : visibles par tous dès l'annonce de l'attaque (même dans le brouillard) */}
-      {(e.waveState === "warned" || e.waveState === "active") && GOB_CAMPS.map((c) => (
+      {/* Campements gobelins de la vague en préparation : visibles par tous dès l'annonce (même dans le brouillard) */}
+      {(e.waveState === "warned" || e.waveState === "active") && e.camps.map((c) => (
         <g key={c.id}>
           <circle cx={c.x} cy={c.y} r={6} fill="none" stroke="#d05050" strokeWidth={0.5} strokeDasharray="1.4 1.1" opacity={0.8} />
           <text x={c.x} y={c.y + 2.4} textAnchor="middle" fontSize={6}>⛺</text>
@@ -2248,7 +2297,7 @@ function App() {
         <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-black/50 px-3 py-2">
           <div className="min-w-0">
             <div className="truncate text-sm font-bold">⚔️ Ready or Not Medieval</div>
-            <div className="text-[10px] text-white/60">{clockLabel(e.clock)} · Pop. {2 + e.builds.filter((b) => b.bld === "maison").length * 5} · fin du jour 3 = victoire</div>
+            <div className="text-[10px] text-white/60">{clockLabel(e.clock)} · Pop. {2 + e.builds.filter((b) => b.bld === "maison").length * 5} · à tenir jusqu'au jour 30</div>
           </div>
           <select
             className="rounded-lg bg-white/10 px-2 py-1.5 text-[11px]"
@@ -2453,7 +2502,7 @@ function App() {
             <div className="w-full max-w-md rounded-xl border border-white/15 bg-stone-900 p-5 shadow-2xl">
               <h2 className="text-xl font-bold">Maquette mobile : 1 maire + 1 villageois</h2>
               <ul className="mt-3 space-y-2 text-sm text-white/75">
-                <li>🗺️ <b>Un vrai terrain</b> : des forêts faites de dizaines d'arbres, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer. Tout s'épuise arbre par arbre (seul le blé repousse).</li>
+                <li>🗺️ <b>Un vrai terrain</b> : des forêts denses à l'ouest, au nord, à l'est et au sud, une rivière au sud, une montagne au nord-est qui cache la pierre et le fer (avec des affleurements et des filons isolés ailleurs), des blés sauvages. Tout s'épuise arbre par arbre... mais tout repousse lentement : le territoire peut nourrir un mois de jeu.</li>
                 <li>👀 <b>Aucune icône de ressource sur la carte</b> : on ne voit les gisements (et les autels) qu'autour de son personnage. C'est le maire qui marque les découvertes avec ses pictogrammes, visibles par tous.</li>
                 <li>🧭 <b>Exploration case par case</b> : on ne se déplace qu'à travers les zones découvertes, plus une seule case de frontière par clic. Traverser l'inconnu est impossible ; chaque nouvelle case coûte un vrai voyage.</li>
                 <li>📱 <b>Interface</b> : des boutons en bas ouvrent des fenêtres (sac, mairie, carte pour le villageois, ordres, coffre, chat pour le maire) — tout tient sur l'écran, sans défilement.</li>
@@ -2466,7 +2515,7 @@ function App() {
                 <li>🔨 <b>Forge à construire</b> : il n'y a pas de forge au départ. Le maire construit la Forge, puis lance la <b>recherche</b> des recettes une par une (gourdin, lingot de fer, épée) : chaque recherche coûte des ressources ET du temps. Le villageois ne peut forger que les recettes dont la recherche est achevée, sur place à la forge.</li>
                 <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
                 <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous et ses constructions. Dans 📜 Ordres, il fixe son <b>programme de construction</b> (le projet n°1 s'affiche au village avec les ressources à réunir) et donne des <b>ordres</b> (avec la raison), visibles en bandeau. Il reste à la mairie ; le coffre de clan finance.</li>
-                <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. Le jour 2 à 14h00, des <b>campements gobelins</b> apparaissent sur la carte (montagne au nord-est) : on voit d'où la horde va arriver. À 20h00, les gobelins quittent leurs camps et avancent sur la carte vers le village. Si le maire meurt, tout le monde perd.</li>
+                <li>🧟 <b>Objectif</b> : tenir un mois, jusqu'à la fin du jour 30. Le jour 2 à 14h00, des <b>campements gobelins</b> apparaissent sur la carte : on voit d'où la vague va arriver, elle attaque à 20h00. Puis les vagues reviennent <b>toutes les 3 jours</b>, de plus en plus nombreuses et coriaces (camps à des endroits différents). Murailles réparées, tours de guet renforcées et armes forgées sont la clé. Si le maire meurt, tout le monde perd.</li>
               </ul>
               <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
                 Commencer
