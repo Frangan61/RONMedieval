@@ -53,7 +53,7 @@ function genNodes(): ResourceNode[] {
     bois: { label: "Arbre", icon: "🌲", min: 14, max: 26 },
     pierre: { label: "Rocher de pierre", icon: "🪨", min: 16, max: 28 },
     fer: { label: "Filon de fer", icon: "⚙️", min: 12, max: 20 },
-    ble: { label: "Provisions de pain", icon: "🍞", min: 14, max: 24 },
+    ble: { label: "Blé sauvage", icon: "🌾", min: 14, max: 24 }, // récolté puis porté comme pain
   };
   const cluster = (kind: NodeKind, cx: number, cy: number, r: number, count: number) => {
     for (let i = 0; i < count; i++) {
@@ -100,7 +100,7 @@ function genNodes(): ResourceNode[] {
   cluster("fer", 460, 330, 14, 6);
   cluster("fer", 250, 460, 14, 5);
   cluster("fer", 480, 470, 12, 5);
-  // Provisions de pain : nourriture immédiate, avant (et avec) le champ du village
+  // Blés sauvages (portés comme pain) : nourriture immédiate, avant (et avec) le champ du village
   cluster("ble", 110, 80, 22, 10);
   cluster("ble", 300, 340, 22, 10);
   cluster("ble", 70, 460, 16, 6);
@@ -108,12 +108,12 @@ function genNodes(): ResourceNode[] {
   return nodes;
 }
 
-// Plusieurs autels des marchands, dans des directions opposées :
-// partir vers un autel ressemble à partir récolter du même côté.
+// Trois autels des marchands à des distances croissantes de la mairie :
+// un proche du village, un à mi-distance, un au plus loin (conversion en premium).
 const ALTARS = [
-  { id: "a1", x: 462, y: 318 },
-  { id: "a2", x: 18, y: 210 },
-  { id: "a3", x: 210, y: 462 },
+  { id: "a1", x: 165, y: 200 },  // proche (~85 de la mairie)
+  { id: "a2", x: 330, y: 355 },  // à mi-distance (~145)
+  { id: "a3", x: 462, y: 318 },  // au plus loin (~235)
 ];
 
 const TOWN = { x: 240, y: 240 };
@@ -948,7 +948,7 @@ function stepMayor(e: Engine, dtMin: number) {
     const b = { bld: e.directive.bld as BuildingId, x: e.directive.x, y: e.directive.y };
     if (b.bld === "champ") {
       e.builds.push(b);
-      e.nodes.push({ id: `champ-${e.nextId++}`, label: "Champ du village", kind: "ble", x: b.x, y: b.y, stock: 150, maxStock: 150, icon: "🍞", regen: 0 });
+      e.nodes.push({ id: `champ-${e.nextId++}`, label: "Champ du village", kind: "ble", x: b.x, y: b.y, stock: 150, maxStock: 150, icon: "🌾", regen: 0 });
       pushLog(e, "🌱 Le champ du village est planté ! Il ne repousse pas tout seul : le maire le ressera pour 20 pains quand il sera épuisé.");
     } else if (b.bld === "atelier1") {
       e.builds.push(b);
@@ -2620,7 +2620,7 @@ function App() {
                 <li>😴 <b>Épuisement</b> : à énergie 0, toutes les actions continuent mais 3× plus lentement. Repos à la mairie ou à la taverne pour récupérer.</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
                 <li>🔨 <b>Forge à construire</b> : il n'y a pas de forge au départ. Le maire construit la Forge, puis lance la <b>recherche</b> des recettes une par une (gourdin, lingot de fer, épée) : chaque recherche coûte des ressources ET du temps. Le villageois ne peut forger que les recettes dont la recherche est achevée, sur place à la forge.</li>
-                <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
+                <li>⛩️ <b>Trois autels</b> à des distances croissantes (un proche du village, un à mi-distance, un au plus loin), que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
                 <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous et ses constructions. Dans 📜 Ordres, il fixe son <b>programme de construction</b> (le projet n°1 s'affiche au village avec les ressources à réunir) et donne des <b>ordres</b> (avec la raison), visibles en bandeau. Il reste à la mairie ; le coffre de clan finance.</li>
                 <li>🧟 <b>Objectif</b> : tenir un mois, jusqu'à la fin du jour 30. Le jour 2 à 14h00, des <b>campements gobelins</b> apparaissent sur la carte : on voit d'où la vague va arriver, elle attaque à 20h00. Puis les vagues reviennent <b>toutes les 3 jours</b>, de plus en plus nombreuses et coriaces (camps à des endroits différents). Murailles réparées, tours de guet renforcées et armes forgées sont la clé. Si le maire meurt, tout le monde perd.</li>
               </ul>
