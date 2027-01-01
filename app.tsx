@@ -395,7 +395,7 @@ type Engine = {
     chest: Inv;          // coffre personnel, à la mairie (CHEST_CAP)
     xp: Record<ResKey, number>; // compétence de récolte par ressource
     task: Task; weapon: 0 | 1 | 2; // 0 poings, 1 gourdin, 2 épée en fer
-    premiumLocked: number; downUntil: number; status: string;
+    premiumLocked: number; downUntil: number; lastHitAt: number; status: string;
   };
   mayor: {
     x: number; y: number; hp: number;
@@ -460,7 +460,7 @@ function newEngine(): Engine {
       inv: zeroInv(), chest: testChest, // TEST : coffre perso prérempli (à retirer)
       xp: { bois: 0, pierre: 0, ble: 0, fer: 0, lingotFer: 0 },
       task: { kind: "idle" }, weapon: 0,
-      premiumLocked: 0, downUntil: 0, status: "Prêt. Touchez la carte pour marcher, puis ACTION.",
+      premiumLocked: 0, downUntil: 0, lastHitAt: -99, status: "Prêt. Touchez la carte pour marcher, puis ACTION.",
     },
     mayor: {
       x: TOWN.x, y: TOWN.y + 4, hp: 250,
@@ -899,6 +899,7 @@ function stepVillager(e: Engine, dtMin: number) {
       if (dist(v.x, v.y, g.x, g.y) < 5) {
         g.hp -= (attackDps(e) / 60) * dt;
         v.hp -= (6 / 60) * dtMin;
+        v.lastHitAt = e.clock;
         v.status = "Combat au corps à corps !";
         if (g.hp <= 0) {
           removeGoblin(e, g.id, "par le villageois");
@@ -915,6 +916,7 @@ function stepVillager(e: Engine, dtMin: number) {
       if (dist(v.x, v.y, r.x, r.y) < 5) {
         r.hp -= (attackDps(e) / 60) * dt;
         v.hp -= (4 / 60) * dtMin;
+        v.lastHitAt = e.clock;
         v.status = "Vous rattrapez l'éclaireur : combat !";
         if (r.hp <= 0) {
           const total = r.loot.reduce((a, l) => a + l.q, 0);
@@ -939,6 +941,7 @@ function stepVillager(e: Engine, dtMin: number) {
             if (d.bossHp <= 0) d.bossHp = DUNGEON_BOSS_HP;
             d.bossHp -= (attackDps(e) / 60) * dt;
             v.hp -= (DUNGEON_BOSS_DPS / 60) * dtMin;
+            v.lastHitAt = e.clock;
             v.status = `Combat contre ${def.boss} ! (${Math.max(0, Math.ceil(d.bossHp))} PV)`;
             if (d.bossHp <= 0) {
               d.progress = DUNGEON_ROOMS + 1;
@@ -953,6 +956,7 @@ function stepVillager(e: Engine, dtMin: number) {
           } else {
             d.roomHp -= (attackDps(e) / 60) * dt;
             v.hp -= (DUNGEON_MOB_DPS / 60) * dtMin;
+            v.lastHitAt = e.clock;
             v.status = `Donjon : salle ${d.progress + 1}/${DUNGEON_ROOMS} — monstre ${Math.max(0, Math.ceil(d.roomHp))} PV.`;
             if (d.roomHp <= 0) {
               d.progress++;
@@ -1217,6 +1221,7 @@ function stepGoblins(e: Engine, dtMin: number) {
   for (const g of e.goblins) {
     if (v.hp > 0 && dist(g.x, g.y, v.x, v.y) < 5) {
       v.hp -= (6 / 60) * dtMin;
+      v.lastHitAt = e.clock;
       continue;
     }
     if (dist(g.x, g.y, TOWN.x, TOWN.y) > 4) {
@@ -1332,14 +1337,14 @@ function contextAction(e: Engine): CtxAction {
 // Composants UI
 // ============================================================
 
-function Bar({ value, max, color, label }: { value: number; max: number; color: string; label: string }) {
+function Bar({ value, max, color, label, pulse }: { value: number; max: number; color: string; label: string; pulse?: boolean }) {
   return (
     <div>
       <div className="mb-1 flex justify-between text-[11px] text-white/70">
         <span>{label}</span>
         <span>{Math.round(value)} / {max}</span>
       </div>
-      <div className="h-2 w-full overflow-hidden rounded bg-white/10">
+      <div className={`h-2 w-full overflow-hidden rounded bg-white/10 ${pulse ? "animate-pulse" : ""}`}>
         <div className="h-full rounded transition-all" style={{ width: `${Math.max(0, Math.min(100, (value / max) * 100))}%`, background: color }} />
       </div>
     </div>
@@ -1593,6 +1598,10 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
       {/* Le maire reste à la mairie : pas de marqueur de position sur la carte. */}
 
       <g opacity={isMayor || seen(e.villager.x, e.villager.y) ? 1 : 0}>
+        {e.clock - e.villager.lastHitAt < 2 && (
+          <circle cx={e.villager.x} cy={e.villager.y} r={3.2 + (e.clock % 1) * 2.4} fill="none" stroke="#e05050" strokeWidth={0.55}
+            opacity={Math.max(0, 0.9 - (e.clock % 1) * 0.65)} />
+        )}
         <circle cx={e.villager.x} cy={e.villager.y} r={2.4} fill="#5ab0f0" stroke="#123a5a" strokeWidth={0.5} />
         <text x={e.villager.x} y={e.villager.y - 4} textAnchor="middle" fontSize={3.6} fill="#5ab0f0">Vous</text>
       </g>
@@ -1606,22 +1615,43 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         </g>
       ))}
 
-      {/* Gobelins : visibles par tous pendant l'attaque, sinon seulement de près (ou pour le maire) */}
-      {e.goblins.map((g) => (
-        <g key={g.id} opacity={isMayor || e.waveState === "active" || seen(g.x, g.y) ? 1 : 0}>
-          <circle cx={g.x} cy={g.y} r={2.2} fill="#d05050" stroke="#5a2020" strokeWidth={0.5} />
-          <text x={g.x} y={g.y + 1.8} textAnchor="middle" fontSize={2.6} fill="#fff">G</text>
-        </g>
-      ))}
+      {/* Gobelins : visibles par tous pendant l'attaque, sinon seulement de près (ou pour le maire).
+          Barre de vie au-dessus dès qu'ils sont blessés. */}
+      {e.goblins.map((g) => {
+        const maxHp = 35 + Math.max(0, e.waveIdx) * 8;
+        const hurt = g.hp < maxHp - 0.5;
+        return (
+          <g key={g.id} opacity={isMayor || e.waveState === "active" || seen(g.x, g.y) ? 1 : 0}>
+            <circle cx={g.x} cy={g.y} r={2.2} fill="#d05050" stroke="#5a2020" strokeWidth={0.5} />
+            <text x={g.x} y={g.y + 1.8} textAnchor="middle" fontSize={2.6} fill="#fff">G</text>
+            {hurt && (
+              <g>
+                <rect x={g.x - 3} y={g.y - 5.4} width={6} height={0.9} rx={0.3} fill="#2a1414" />
+                <rect x={g.x - 3} y={g.y - 5.4} width={6 * Math.max(0, g.hp / maxHp)} height={0.9} rx={0.3} fill="#e05a5a" />
+              </g>
+            )}
+          </g>
+        );
+      })}
 
-      {/* Éclaireurs gobelins : voleurs du coffre, visibles dès l'annonce du raid */}
-      {e.raiders.map((r) => (
-        <g key={r.id} opacity={isMayor || seen(r.x, r.y) || near(r.x, r.y) ? 1 : 0}>
-          <circle cx={r.x} cy={r.y} r={2.2} fill="#c07830" stroke="#5a3010" strokeWidth={0.5} />
-          <text x={r.x} y={r.y + 1.8} textAnchor="middle" fontSize={2.6} fill="#fff">{r.phase === "fuite" ? "🎒" : "👺"}</text>
-          {r.phase === "fuite" && <text x={r.x} y={r.y - 3.4} textAnchor="middle" fontSize={2.6} fill="#f0c040">s'enfuit !</text>}
-        </g>
-      ))}
+      {/* Éclaireurs gobelins : voleurs du coffre, visibles dès l'annonce du raid.
+          Barre de vie au-dessus dès qu'ils sont blessés (poursuite en cours). */}
+      {e.raiders.map((r) => {
+        const hurt = r.hp < 22 - 0.5;
+        return (
+          <g key={r.id} opacity={isMayor || seen(r.x, r.y) || near(r.x, r.y) ? 1 : 0}>
+            <circle cx={r.x} cy={r.y} r={2.2} fill="#c07830" stroke="#5a3010" strokeWidth={0.5} />
+            <text x={r.x} y={r.y + 1.8} textAnchor="middle" fontSize={2.6} fill="#fff">{r.phase === "fuite" ? "🎒" : "👺"}</text>
+            {r.phase === "fuite" && <text x={r.x} y={r.y - 3.4} textAnchor="middle" fontSize={2.6} fill="#f0c040">s'enfuit !</text>}
+            {hurt && (
+              <g>
+                <rect x={r.x - 3} y={r.y - 5.4} width={6} height={0.9} rx={0.3} fill="#2a1a10" />
+                <rect x={r.x - 3} y={r.y - 5.4} width={6 * Math.max(0, r.hp / 22)} height={0.9} rx={0.3} fill="#e09040" />
+              </g>
+            )}
+          </g>
+        );
+      })}
 
       {/* Donjon : il n'est JAMAIS révélé par les cases découvertes — seulement en
           s'approchant (ou pour le maire en vue TEST). Une case connue ne le montre pas. */}
@@ -1659,13 +1689,29 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
 function VillagerStatCard({ e }: { e: Engine }) {
   const v = e.villager;
   const full = invTotal(v.inv) >= carryCap(e);
+  // Feedback de combat : la barre de santé pulse juste après un coup reçu.
+  const hitRef = useRef({ hp: v.hp, at: 0 });
+  if (v.hp < hitRef.current.hp - 1e-6) hitRef.current.at = Date.now();
+  hitRef.current.hp = v.hp;
+  const justHit = Date.now() - hitRef.current.at < 900;
   return (
     <Card title="Villageois">
-      <Bar label="Santé" value={v.hp} max={100} color="#e05a5a" />
+      <Bar label="Santé" value={v.hp} max={100} color={justHit ? "#ff6060" : "#e05a5a"} pulse={justHit} />
       <div className="mt-2" />
       <Bar label="Énergie" value={v.energy} max={100} color="#5ab0f0" />
       <div className="mt-2" />
       <Bar label={`Porté sur soi (${Math.floor(invTotal(v.inv))}/${carryCap(e)})`} value={invTotal(v.inv)} max={carryCap(e)} color="#7ad07a" />
+      {v.task.kind === "dungeonFight" && e.dungeon && (e.dungeon.roomHp > 0 || e.dungeon.bossHp > 0) && (() => {
+        const d = e.dungeon!;
+        const boss = d.progress >= DUNGEON_ROOMS;
+        const max = boss ? DUNGEON_BOSS_HP : DUNGEON_MOB_HP[Math.min(d.progress, DUNGEON_MOB_HP.length - 1)];
+        const hp = Math.max(0, boss ? d.bossHp : d.roomHp);
+        return (
+          <div className="mt-2">
+            <Bar label={boss ? `⚔️ ${DUNGEON_DEFS[d.idx].boss}` : `⚔️ Monstre (salle ${d.progress + 1})`} value={hp} max={max} color="#b070e0" />
+          </div>
+        );
+      })()}
       <div className="mt-2" />
       <Bar label={`Coffre perso à la mairie (${Math.floor(invTotal(v.chest))}/${CHEST_CAP})`} value={invTotal(v.chest)} max={CHEST_CAP} color="#b8c878" />
       <div className="mt-2 text-xs text-white/80">{v.status}</div>
@@ -2313,7 +2359,12 @@ function App() {
     const iv = setInterval(() => {
       const e = engineRef.current;
       if (started && !e.endState) {
+        const hpBefore = e.villager.hp;
         tick(e, e.speed * 0.25); // minutes de jeu toutes les 250 ms
+        // Feedback physique : le téléphone vibre brièvement quand le villageois encaisse un coup.
+        if (e.villager.hp < hpBefore - 1e-6 && typeof navigator !== "undefined" && (navigator as any).vibrate) {
+          try { (navigator as any).vibrate(60); } catch {}
+        }
       }
       setTick((t) => t + 1);
     }, 250);
