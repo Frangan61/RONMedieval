@@ -1968,7 +1968,7 @@ function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: 
   );
   return (
     <Card title="Construire (maire) : placement libre">
-      <div className="mb-2 text-[11px] text-white/50">Les ressources sont prises dans le coffre de clan. Choisissez un bâtiment, puis touchez la carte pour le placer où vous voulez (les tronçons de muraille se lancent directement : leur place est prédéfinie). Astuce : cliquez un bâtiment déjà construit pour le gérer, ou la muraille pour ses tours.</div>
+      <div className="mb-2 text-[11px] text-white/50">Les ressources sont prises dans le coffre de clan. Choisissez un bâtiment, puis touchez la carte pour le placer où vous voulez (les tronçons de muraille se lancent directement : leur place est prédéfinie). Astuce : cliquez un bâtiment déjà construit pour le gérer, un emplacement 🏹 de tour pour celle-ci, ou la muraille pour ses tronçons.</div>
       {buildable.map((id) => {
         const def = BUILDINGS[id];
         const can = (Object.keys(def.need) as ResKey[]).every((k) => e.clan[k] >= def.need[k]);
@@ -2122,6 +2122,62 @@ function BuildingCard({ e, act, idx, close }: { e: Engine; act: (a: string, payl
   );
 }
 
+// Panneau d'UN SEUL emplacement de tour de guet (cliqué directement sur la carte).
+function TowerSlotCard({ e, act, slotId, close }: { e: Engine; act: (a: string, payload?: any) => void; slotId: string; close: () => void }) {
+  const s = TOWER_SLOTS.find((x) => x.id === slotId);
+  if (!s) return null;
+  const seg = WALL_SEGS.find((w) => w.id === s.seg);
+  const segBuilt = e.builds.some((b) => b.bld === `muraille${s.seg}`);
+  const t = e.towers.find((x) => x.slot === s.id);
+  const canDirect = !e.directive;
+  return (
+    <Card title={`🏹 Tour de guet — ${s.name}`} tone="amber">
+      {!segBuilt ? (
+        <div className="text-xs text-white/70">Construisez d'abord la muraille {seg ? seg.name : s.seg} : la tour ne peut pas être bâtie sans son tronçon.</div>
+      ) : !t ? (
+        (() => {
+          const need = TOWER_NEED[0];
+          const can = (Object.keys(need) as ResKey[]).every((k) => e.clan[k] >= (need[k] ?? 0));
+          return (
+            <div>
+              <div className="mb-1 text-[11px] text-white/60">Emplacement libre, sur la muraille {seg ? seg.name : s.seg}.</div>
+              <button className="w-full rounded-lg bg-emerald-800/70 px-3 py-2 text-left text-[11px] text-white active:bg-emerald-700 disabled:opacity-40"
+                disabled={!canDirect || !can}
+                onClick={() => act("buildTower", s.id)}>
+                🏗️ Construire la tour · {Object.entries(need).map(([k, n]) => `${n} ${RES[k as ResKey].label.toLowerCase()}`).join(" + ")} · {TOWER_MIN[0] / 60} h de jeu
+              </button>
+              {!canDirect && <div className="mt-1 text-[10px] text-white/40">Un chantier est déjà en cours : attendez qu'il soit achevé.</div>}
+            </div>
+          );
+        })()
+      ) : (() => {
+        const nextNeed = t.lvl < 3 ? TOWER_NEED[t.lvl] : null;
+        const canUp = nextNeed ? (Object.keys(nextNeed) as ResKey[]).every((k) => e.clan[k] >= (nextNeed[k] ?? 0)) : false;
+        return (
+          <div>
+            <div className="mb-1 flex items-center justify-between text-xs font-semibold">
+              <span>🏹 Niveau {t.lvl}</span>
+              <span className="font-normal text-white/50">portée {TOWER_RANGE[t.lvl - 1]} · {TOWER_DMG[t.lvl - 1]} dég. / {TOWER_INTERVAL[t.lvl - 1]} min</span>
+            </div>
+            {nextNeed ? (
+              <button className="w-full rounded-lg bg-emerald-800/70 px-3 py-2 text-left text-[11px] text-white active:bg-emerald-700 disabled:opacity-40"
+                disabled={!canDirect || !canUp}
+                onClick={() => act("upgradeTower", s.id)}>
+                ⬆️ Niv. {t.lvl + 1} : portée {TOWER_RANGE[t.lvl]} · {TOWER_DMG[t.lvl]} dég. / {TOWER_INTERVAL[t.lvl]} min · {Object.entries(nextNeed).map(([k, n]) => `${n} ${RES[k as ResKey].label.toLowerCase()}`).join(" + ")} · {TOWER_MIN[t.lvl] / 60} h de jeu
+              </button>
+            ) : (
+              <div className="text-[11px] text-white/50">Tour au niveau maximum (3) : portée, dégâts et cadence optimaux.</div>
+            )}
+            {canDirect ? null : <div className="mt-1 text-[10px] text-white/40">Un chantier est déjà en cours : attendez qu'il soit achevé.</div>}
+          </div>
+        );
+      })()}
+      <div className="mt-2 text-[10px] text-white/40">Chaque emplacement se gère séparément : cliquez une autre tour sur la carte pour son propre panneau.</div>
+      <button className="mt-2 w-full rounded-lg bg-white/10 px-3 py-1.5 text-[11px] active:bg-white/20" onClick={close}>Fermer</button>
+    </Card>
+  );
+}
+
 function WallCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => void }) {
   const canDirect = !e.directive;
   return (
@@ -2174,41 +2230,7 @@ function WallCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => vo
                 </button>
               )}
             </div>
-            <div className="mt-2 border-t border-white/10 pt-2">
-              <div className="mb-1 text-[11px] font-semibold text-white/70">🏹 Tours de guet (emplacements prédéfinis)</div>
-              {TOWER_SLOTS.filter((s) => s.seg === seg.id).map((s) => {
-                const t = e.towers.find((x) => x.slot === s.id);
-                if (!t) {
-                  const need = TOWER_NEED[0];
-                  const can = (Object.keys(need) as ResKey[]).every((k) => e.clan[k] >= (need[k] ?? 0));
-                  return (
-                    <button key={s.id} className="mb-1 w-full rounded-lg bg-white/10 px-2 py-1.5 text-left text-[11px] active:bg-white/20 disabled:opacity-40"
-                      disabled={!canDirect || !can}
-                      onClick={() => act("buildTower", s.id)}>
-                      🏗️ Construire la tour ({s.name}) · {Object.entries(need).map(([k, n]) => `${n} ${RES[k as ResKey].label.toLowerCase()}`).join(" + ")} · {TOWER_MIN[0] / 60} h
-                    </button>
-                  );
-                }
-                const nextNeed = t.lvl < 3 ? TOWER_NEED[t.lvl] : null;
-                const canUp = nextNeed ? (Object.keys(nextNeed) as ResKey[]).every((k) => e.clan[k] >= (nextNeed[k] ?? 0)) : false;
-                return (
-                  <div key={s.id} className="mb-1 rounded-lg bg-white/5 px-2 py-1.5 text-[11px]">
-                    <div className="flex items-center justify-between">
-                      <span>🏹 Tour {s.name} — niv. {t.lvl}</span>
-                      <span className="text-white/50">portée {TOWER_RANGE[t.lvl - 1]} · {TOWER_DMG[t.lvl - 1]} dég. / {TOWER_INTERVAL[t.lvl - 1]} min</span>
-                    </div>
-                    {nextNeed && (
-                      <button className="mt-1 w-full rounded-lg bg-emerald-800/70 px-2 py-1.5 text-[11px] text-white active:bg-emerald-700 disabled:opacity-40"
-                        disabled={!canDirect || !canUp}
-                        onClick={() => act("upgradeTower", s.id)}>
-                        ⬆️ Niv. {t.lvl + 1} : portée {TOWER_RANGE[t.lvl]} · {TOWER_DMG[t.lvl]} dég. / {TOWER_INTERVAL[t.lvl]} min · {Object.entries(nextNeed).map(([k, n]) => `${n} ${RES[k as ResKey].label.toLowerCase()}`).join(" + ")} · {TOWER_MIN[t.lvl] / 60} h
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-              {!canDirect && <div className="text-[10px] text-white/40">Un chantier est déjà en cours : les tours aussi attendent leur tour.</div>}
-            </div>
+            <div className="mt-2 text-[10px] text-white/40">🏹 Tours de guet : cliquez directement un emplacement de tour sur la carte (près des portes et sur l'arc) pour la construire ou l'améliorer — chaque tour a son propre panneau.</div>
           </div>
         );
       })}
@@ -2376,6 +2398,7 @@ function App() {
   const [started, setStarted] = useState(false);
   const [modal, setModal] = useState<string | null>(null);
   const [nodeSel, setNodeSel] = useState<string | null>(null); // TEST (à retirer) : gisement consulté
+  const [slotSel, setSlotSel] = useState<string | null>(null); // emplacement de tour consulté
 
   useEffect(() => {
     const iv = setInterval(() => {
@@ -2764,6 +2787,15 @@ function App() {
   // Clic près de l'anneau de la muraille : panneau des 4 tronçons (maire seulement).
   const wallClick = (x: number, y: number): boolean => Math.abs(dist(x, y, TOWN.x, TOWN.y) - VILLAGE_R) < 9;
 
+  // Clic sur un emplacement de tour (tronçon construit) : panneau de CETTE tour uniquement.
+  const slotClick = (eng: Engine, x: number, y: number): boolean => {
+    const s = TOWER_SLOTS.find((sl) => eng.builds.some((b) => b.bld === `muraille${sl.seg}`) && dist(x, y, slotPoint(sl).x, slotPoint(sl).y) < 5);
+    if (!s) return false;
+    setSlotSel(s.id);
+    setModal("tour");
+    return true;
+  };
+
   // Clics sur la Carte du maire (vue complète) : pictogramme, construction, bâtiment ou chantier.
   const carteClick = (x: number, y: number) => {
     const eng = engineRef.current;
@@ -2779,6 +2811,7 @@ function App() {
     if (eng.villager.hp <= 0.8 && dist(x, y, eng.villager.x, eng.villager.y) < 6) { act("reviveVillager"); return; }
     if (eng.directive && dist(x, y, eng.directive.x, eng.directive.y) < 8) { setModal("chantier"); return; }
     if (bldClick(eng, x, y)) return;
+    if (slotClick(eng, x, y)) return; // emplacement de tour : son propre panneau
     // TEST (à retirer) : le maire peut consulter n'importe quel gisement sur la carte.
     if (TEST_MAYOR_SEES_ALL) {
       const n = eng.nodes.find((n) => dist(x, y, n.x, n.y) < 4);
@@ -2810,6 +2843,7 @@ function App() {
         return;
       }
       if (bldClick(eng, x, y)) return;
+      if (slotClick(eng, x, y)) return; // emplacement de tour : son propre panneau
       if (eng.dungeon && dist(x, y, eng.dungeon.x, eng.dungeon.y) < 6) { setModal("donjon"); return; }
       if (wallClick(x, y)) { setModal("muraille"); return; }
       m.status = "Choisissez une construction dans 📜 Ordres, puis touchez la carte pour la placer.";
@@ -2843,7 +2877,7 @@ function App() {
 
 
 
-  const switchRole = (r: "villageois" | "maire") => { setRole(r); setModal(null); setPendingBuild(null); setPendingPicto(null); setSelectedBld(null); };
+  const switchRole = (r: "villageois" | "maire") => { setRole(r); setModal(null); setPendingBuild(null); setPendingPicto(null); setSelectedBld(null); setSlotSel(null); };
 
   return (
     <div className="flex h-[100dvh] justify-center bg-black">
@@ -3091,6 +3125,12 @@ function App() {
             <BuildingCard e={e} act={act} idx={selectedBld} close={() => { setModal(null); setSelectedBld(null); }} />
           </Modal>
         )}
+        {modal === "tour" && slotSel && (
+          <Modal title="🏹 Tour de guet" onClose={() => { setModal(null); setSlotSel(null); }}>
+            <TowerSlotCard e={e} act={act} slotId={slotSel} close={() => { setModal(null); setSlotSel(null); }} />
+          </Modal>
+        )}
+
         {modal === "muraille" && (
           <Modal title="🧱 Murailles du village" onClose={() => setModal(null)}>
             <WallCard e={e} act={act} />
