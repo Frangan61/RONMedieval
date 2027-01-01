@@ -231,7 +231,7 @@ const ENERGY_WORK = 15;     // /h en récolte
 const ENERGY_TRAVEL = 6;    // /h en déplacement
 const REST_RATE_TOWN = 0.5;      // énergie regagnée / min à la mairie
 const REST_RATE_TAVERNE = [0, 1.2, 2]; // énergie regagnée / min selon le niveau de taverne (0 = pas de taverne)
-const REST_BLE_PER_ENERGY = 0.1; // se reposer coûte 1 blé par 10 points d'énergie regagnée
+const REST_BLE_PER_ENERGY = 0.1; // repos à la taverne : 1 blé par 10 points d'énergie (mairie gratuite)
 // Champ du village : aucune repousse automatique. Quand il est épuisé, le maire
 // paie un ressemage avec le coffre de clan pour le remplir à nouveau.
 const FIELD_RESEED_COST = 20;    // blé payés par le coffre de clan
@@ -409,7 +409,7 @@ function newEngine(): Engine {
     pictos: [],
     chat: [{
       id: 1, from: "systeme", at: 8 * 60,
-      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme, jamais repris). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. Objectif : tenir 30 jours. La horde attaquera le jour 2 à 20h00, puis toutes les 3 jours, de plus en plus forte. Rien ne repousse : ni les gisements, ni le champ (le maire peut le ressemer pour 20 blé quand il est épuisé). Se reposer coûte du blé : 1 blé pour 10 énergie. Les zones épuisées : partez chercher plus loin (les gisements lointains sont plus riches).",
+      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme, jamais repris). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. Objectif : tenir 30 jours. La horde attaquera le jour 2 à 20h00, puis toutes les 3 jours, de plus en plus forte. Rien ne repousse : ni les gisements, ni le champ (le maire peut le ressemer pour 20 blé quand il est épuisé). Se reposer à la mairie est gratuit mais lent ; la taverne est bien plus rapide mais coûte du blé (1 blé pour 10 énergie). Les zones épuisées : partez chercher plus loin (les gisements lointains sont plus riches).",
     }],
     lastVillagerMsg: -9999,
     goblins: [],
@@ -659,22 +659,25 @@ function stepVillager(e: Engine, dtMin: number) {
     } else {
       const rate = tavern ? REST_RATE_TAVERNE[e.taverneLevel] : REST_RATE_TOWN;
       const gain = Math.min(100 - v.energy, rate * dtMin);
-      const cost = gain * REST_BLE_PER_ENERGY;
-      const dispo = v.inv.ble + v.chest.ble;
-      if (gain > 0 && dispo < cost) {
-        v.status = "Plus de blé pour vous restaurer ! Le repos consomme 1 blé / 10 énergie : récupérez ou déposez du blé dans votre coffre perso.";
-        return;
-      }
-      if (cost > 0) {
-        const fromInv = Math.min(v.inv.ble, cost);
-        v.inv.ble -= fromInv;
-        v.chest.ble -= cost - fromInv;
+      if (tavern) {
+        // La taverne est payante : 1 blé / 10 énergie. La mairie reste gratuite.
+        const cost = gain * REST_BLE_PER_ENERGY;
+        const dispo = v.inv.ble + v.chest.ble;
+        if (gain > 0 && dispo < cost) {
+          v.status = "Plus de blé pour payer la taverne ! Le repos y coûte 1 blé / 10 énergie : récoltez du blé, ou reposez-vous gratuitement à la mairie (plus lent).";
+          return;
+        }
+        if (cost > 0) {
+          const fromInv = Math.min(v.inv.ble, cost);
+          v.inv.ble -= fromInv;
+          v.chest.ble -= cost - fromInv;
+        }
       }
       v.energy = Math.min(100, v.energy + gain);
       v.hp = Math.min(100, v.hp + (8 / 60) * dtMin);
       v.status = tavern
         ? `Repos à la taverne (niv. ${e.taverneLevel}) : +${rate} énergie/min (coûte 1 blé / 10 énergie).`
-        : "Repos à la mairie : +0,5 énergie/min (coûte 1 blé / 10 énergie). Une taverne récupérera plus vite.";
+        : "Repos à la mairie : +0,5 énergie/min, gratuit mais lent. Une taverne ira bien plus vite (contre du blé).";
     }
     return;
   }
@@ -1065,7 +1068,7 @@ function contextAction(e: Engine): CtxAction {
     if (invTotal(v.inv) > 0) {
       bestD = dist(v.x, v.y, TOWN.x, TOWN.y);
       best = { kind: "depositMenu", label: `Déposer (${Math.floor(invTotal(v.inv))}) : choix dans Perso` };
-    } else if (v.inv.ble + v.chest.ble >= 1) {
+    } else {
       bestD = dist(v.x, v.y, TOWN.x, TOWN.y);
       best = { kind: "rest", label: e.taverneLevel > 0 ? "Se reposer (à la taverne, + rapide)" : "Se reposer à la mairie" };
     }
@@ -1462,7 +1465,7 @@ function TavernCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => 
     <div className="border-t border-white/10 bg-amber-950/60 px-3 py-2">
       <div className="mb-1 text-[11px] font-semibold text-amber-200">🍺 Taverne (niv. {e.taverneLevel})</div>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-white/70">Repos ici : +{rate} énergie/min (la santé remonte aussi).</span>
+        <span className="text-[11px] text-white/70">Repos ici : +{rate} énergie/min (santé remontée aussi). Coûte 1 blé / 10 énergie. Gratuit à la mairie, mais 4× plus lent.</span>
         <button className="shrink-0 rounded-lg bg-emerald-800/80 px-3 py-2 text-[11px] text-white active:bg-emerald-700" onClick={() => act("rest")}>Se reposer</button>
       </div>
     </div>
@@ -2598,7 +2601,7 @@ function App() {
                 <li>📱 <b>Interface</b> : des boutons en bas ouvrent des fenêtres (sac, mairie, carte pour le villageois, ordres, coffre, chat pour le maire) — tout tient sur l'écran, sans défilement.</li>
                 <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel ou coffre de clan (anonyme, réservé aux constructions du maire).</li>
                 <li>🏗️ <b>Construction libre</b> : le maire choisit un bâtiment dans 📜 Ordres (payé avec le coffre de clan), puis touche la carte pour le placer où il veut. Maisons, champ et tavernes restent dans l'enceinte du village (cercle en pointillés autour de la mairie) ; l'atelier de bûcheron peut sortir des murs, près des forêts.</li>
-                <li>🍺 <b>Tavernes</b> : se reposer coûte du blé (1 blé pour 10 énergie), à la mairie comme à la taverne ; une taverne (puis sa niveau 2) récupère l'énergie bien plus vite.</li>
+                <li>🍺 <b>Tavernes</b> : le repos à la mairie est <b>gratuit mais lent</b> (+0,5 énergie/min) ; une taverne (puis sa niveau 2) récupère l'énergie bien plus vite, mais <b>coûte du blé</b> (1 blé pour 10 énergie).</li>
                 <li>🧱 <b>Muraille</b> : 4 tronçons indépendants (nord-est, sud-est, sud-ouest, nord-ouest) formant un cercle de 14 cases de diamètre, percé de 4 portes (nord, est, sud, ouest). Impossible de traverser un tronçon : habitants comme gobelins passent par les portes... mais la horde peut aussi casser un tronçon pour entrer. Le maire clique un tronçon (ou la carte près du mur) pour le réparer (pierre) ou le renforcer au niveau 2. Chaque tronçon offre 4 <b>emplacements prédéfinis de tours de guet</b> (2 côté portes, 2 répartis sur l'arc) : une tour décoche des flèches sur les gobelins à portée, et se renforce (portée, dégâts, cadence).</li>
                 <li>😴 <b>Épuisement</b> : à énergie 0, toutes les actions continuent mais 3× plus lentement. Repos à la mairie ou à la taverne pour récupérer.</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
