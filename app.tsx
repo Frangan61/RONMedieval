@@ -395,7 +395,7 @@ type Engine = {
     chest: Inv;          // coffre personnel, à la mairie (CHEST_CAP)
     xp: Record<ResKey, number>; // compétence de récolte par ressource
     task: Task; weapon: 0 | 1 | 2; // 0 poings, 1 gourdin, 2 épée en fer
-    premiumLocked: number; downUntil: number; lastHitAt: number; status: string;
+    premiumLocked: number; downUntil: number; downSince: number; buffPower: number; buffGuard: number; lastHitAt: number; status: string;
   };
   mayor: {
     x: number; y: number; hp: number;
@@ -460,7 +460,7 @@ function newEngine(): Engine {
       inv: zeroInv(), chest: testChest, // TEST : coffre perso prérempli (à retirer)
       xp: { bois: 0, pierre: 0, ble: 0, fer: 0, lingotFer: 0 },
       task: { kind: "idle" }, weapon: 0,
-      premiumLocked: 0, downUntil: 0, lastHitAt: -99, status: "Prêt. Touchez la carte pour marcher, puis ACTION.",
+      premiumLocked: 0, downUntil: 0, downSince: 0, buffPower: 0, buffGuard: 0, lastHitAt: -99, status: "Prêt. Touchez la carte pour marcher, puis ACTION.",
     },
     mayor: {
       x: TOWN.x, y: TOWN.y + 4, hp: 250,
@@ -514,7 +514,11 @@ const clockLabel = (clock: number) => `Jour ${dayOf(clock)}, ${String(hourOf(clo
 const tileKey = (x: number, y: number) => `${Math.floor(x / 10)},${Math.floor(y / 10)}`;
 const dpsOf = (w: 0 | 1 | 2) => (w === 0 ? 10 : w === 1 ? 18 : 45);
 // Équipements uniques (donjons) : effets permanents une fois obtenus.
-const attackDps = (e: Engine) => (e.villager.weapon === 2 && e.artifacts.includes("crocRoi") ? 70 : dpsOf(e.villager.weapon));
+const attackDps = (e: Engine) => {
+  const base = e.villager.weapon === 2 && e.artifacts.includes("crocRoi") ? 70 : dpsOf(e.villager.weapon);
+  return base * (e.villager.buffPower > e.clock ? 3 : 1); // Coup puissant : dégâts x3
+};
+const guardMul = (e: Engine) => (e.villager.buffGuard > e.clock ? 0.5 : 1); // Parade : dégâts subis ÷2
 const carryCap = (e: Engine) => CARRY_CAP + (e.artifacts.includes("sac") ? 6 : 0);
 const travelDrain = (e: Engine) => (ENERGY_TRAVEL / 60) * (e.artifacts.includes("bottes") ? 0.5 : 1);
 const skillRate = (kind: NodeKind, xp: number, e: Engine) => {
@@ -684,14 +688,25 @@ function tick(e: Engine, dtMin: number) {
     pushChat(e, "systeme", `🔬 Recette débloquée : ${CRAFTS[r].label}. Le villageois peut la forger.`);
   }
 
-  if (v.hp <= 0) {
-    if (v.downUntil === 0) v.downUntil = e.clock + 360;
-    v.status = "À terre ! Retour à la mairie dans un moment...";
-    if (e.clock >= v.downUntil) {
-      v.hp = 50; v.downUntil = 0; v.x = TOWN.x; v.y = TOWN.y - 4;
-      v.task = { kind: "idle" }; v.status = "De retour, blessé.";
+  if (v.hp <= 0.8) {
+    // Le villageois s'effondre : seul le maire peut lancer sa relève (1 h de jeu).
+    if (v.downSince === 0) {
+      v.downSince = e.clock;
+      v.task = { kind: "idle" };
+      v.status = "À terre ! Le maire doit cliquer sur vous pour lancer la relève (1 h de jeu).";
+      pushLog(e, "🩸 Le villageois s'est effondré : le maire doit le relever !");
+      pushChat(e, "systeme", "🩸 Le villageois est à terre ! Le maire doit cliquer sur lui sur la carte pour lancer sa relève (1 h de jeu). Il se relèvera avec 50 PV, puis regagnera santé et énergie à la mairie.");
+    }
+    if (v.downUntil > 0) {
+      v.status = `Le maire vous relève... ${Math.max(0, Math.ceil(v.downUntil - e.clock))} min de jeu restantes.`;
+      if (e.clock >= v.downUntil) {
+        v.hp = 50; v.downUntil = 0; v.downSince = 0;
+        v.task = { kind: "idle" }; v.status = "Relevé ! Retournez à la mairie pour récupérer (santé + énergie).";
+        pushLog(e, "🩹 Le villageois est de nouveau sur pied (50 PV).");
+      }
     }
   } else {
+    if (v.downSince !== 0) { v.downSince = 0; v.downUntil = 0; }
     stepVillager(e, dtMin);
   }
 
@@ -898,7 +913,7 @@ function stepVillager(e: Engine, dtMin: number) {
       const g = e.goblins.find((g) => g.id === (t as any).goblinId)!;
       if (dist(v.x, v.y, g.x, g.y) < 5) {
         g.hp -= (attackDps(e) / 60) * dt;
-        v.hp -= (6 / 60) * dtMin;
+        v.hp -= (6 / 60) * dtMin * guardMul(e);
         v.lastHitAt = e.clock;
         v.status = "Combat au corps à corps !";
         if (g.hp <= 0) {
@@ -915,7 +930,7 @@ function stepVillager(e: Engine, dtMin: number) {
       const r = e.raiders.find((r) => r.id === (t as any).raidId)!;
       if (dist(v.x, v.y, r.x, r.y) < 5) {
         r.hp -= (attackDps(e) / 60) * dt;
-        v.hp -= (4 / 60) * dtMin;
+        v.hp -= (4 / 60) * dtMin * guardMul(e);
         v.lastHitAt = e.clock;
         v.status = "Vous rattrapez l'éclaireur : combat !";
         if (r.hp <= 0) {
@@ -940,7 +955,7 @@ function stepVillager(e: Engine, dtMin: number) {
           if (boss) {
             if (d.bossHp <= 0) d.bossHp = DUNGEON_BOSS_HP;
             d.bossHp -= (attackDps(e) / 60) * dt;
-            v.hp -= (DUNGEON_BOSS_DPS / 60) * dtMin;
+            v.hp -= (DUNGEON_BOSS_DPS / 60) * dtMin * guardMul(e);
             v.lastHitAt = e.clock;
             v.status = `Combat contre ${def.boss} ! (${Math.max(0, Math.ceil(d.bossHp))} PV)`;
             if (d.bossHp <= 0) {
@@ -955,7 +970,7 @@ function stepVillager(e: Engine, dtMin: number) {
             v.status = `Salle ${d.progress + 1} : un monstre surgit !`;
           } else {
             d.roomHp -= (attackDps(e) / 60) * dt;
-            v.hp -= (DUNGEON_MOB_DPS / 60) * dtMin;
+            v.hp -= (DUNGEON_MOB_DPS / 60) * dtMin * guardMul(e);
             v.lastHitAt = e.clock;
             v.status = `Donjon : salle ${d.progress + 1}/${DUNGEON_ROOMS} — monstre ${Math.max(0, Math.ceil(d.roomHp))} PV.`;
             if (d.roomHp <= 0) {
@@ -979,6 +994,13 @@ function stepVillager(e: Engine, dtMin: number) {
   }
 
   if (t.kind === "gather") {
+    // Pendant une attaque (et dans un donjon), la récolte est impossible :
+    // à la place, le villageois peut dépenser de l'énergie en compétences (⚔️).
+    if (e.waveState === "active") {
+      v.task = { kind: "idle" };
+      v.status = "⚔️ Récolte impossible pendant l'attaque ! Ouvrez ⚔️ Combat pour utiliser vos compétences.";
+      return;
+    }
     const n = e.nodes.find((n) => n.id === t.nodeId)!;
     if (n.stock <= 0.5) {
       v.task = { kind: "idle" };
@@ -1219,8 +1241,8 @@ function stepMayor(e: Engine, dtMin: number) {
 function stepGoblins(e: Engine, dtMin: number) {
   const v = e.villager;
   for (const g of e.goblins) {
-    if (v.hp > 0 && dist(g.x, g.y, v.x, v.y) < 5) {
-      v.hp -= (6 / 60) * dtMin;
+    if (v.hp > 0.8 && dist(g.x, g.y, v.x, v.y) < 5) {
+      v.hp -= (6 / 60) * dtMin * guardMul(e);
       v.lastHitAt = e.clock;
       continue;
     }
@@ -2427,6 +2449,42 @@ function App() {
         break;
       }
       case "stop": v.task = { kind: "idle" }; break;
+      case "reviveVillager": {
+        // Le maire clique sur le villageois à terre : relève en 1 h de jeu.
+        if (v.hp > 0.8) { m.status = "Le villageois est déjà debout."; break; }
+        if (v.downUntil > 0) { m.status = "La relève est déjà en cours."; break; }
+        v.downUntil = eng.clock + 60;
+        v.status = "Le maire vous relève... 60 min de jeu restantes.";
+        m.status = "🩹 Relève lancée : le villageois sera de nouveau sur pied dans 1 h de jeu (50 PV).";
+        pushLog(eng, "🩹 Le maire a commencé à relever le villageois (1 h de jeu).");
+        pushChat(eng, "systeme", "🩹 Le maire soigne le villageois à terre : il sera de nouveau sur pied dans 1 h de jeu (50 PV). Il regagnera ensuite santé et énergie à la mairie.");
+        break;
+      }
+      case "skillPower": {
+        // 💥 Coup puissant : dégâts x3 pendant 1 h de jeu.
+        if (v.energy < 10) { v.status = "Pas assez d'énergie pour Coup puissant (10 ⚡)."; break; }
+        v.energy -= 10;
+        v.buffPower = eng.clock + 60;
+        v.status = "💥 Coup puissant ! Vos dégâts sont triplés pendant 1 h de jeu.";
+        break;
+      }
+      case "skillBreath": {
+        // 💨 Second souffle : +15 PV immédiatement.
+        if (v.energy < 15) { v.status = "Pas assez d'énergie pour Second souffle (15 ⚡)."; break; }
+        if (v.hp >= 100) { v.status = "Vous êtes déjà en pleine santé."; break; }
+        v.energy -= 15;
+        v.hp = Math.min(100, v.hp + 15);
+        v.status = `💨 Second souffle : +15 PV (${Math.round(v.hp)} PV).`;
+        break;
+      }
+      case "skillGuard": {
+        // 🛡️ Parade : dégâts subis divisés par 2 pendant 30 min de jeu.
+        if (v.energy < 12) { v.status = "Pas assez d'énergie pour Parade (12 ⚡)."; break; }
+        v.energy -= 12;
+        v.buffGuard = eng.clock + 30;
+        v.status = "🛡️ Parade ! Les dégâts subis sont divisés par 2 pendant 30 min de jeu.";
+        break;
+      }
       case "craft": actCraft(eng, payload as CraftRecipe); break;
       case "deposit": {
         const mode = payload as "perso" | "clan";
@@ -2717,6 +2775,8 @@ function App() {
       return;
     }
     // Chantier en cours : un clic dessus ouvre son avancement.
+    // Relève du villageois à terre (cliquer dessus).
+    if (eng.villager.hp <= 0.8 && dist(x, y, eng.villager.x, eng.villager.y) < 6) { act("reviveVillager"); return; }
     if (eng.directive && dist(x, y, eng.directive.x, eng.directive.y) < 8) { setModal("chantier"); return; }
     if (bldClick(eng, x, y)) return;
     // TEST (à retirer) : le maire peut consulter n'importe quel gisement sur la carte.
@@ -2743,6 +2803,8 @@ function App() {
         return;
       }
       // Gestion réservée au maire : chantier (avancement) et bâtiments (panneau).
+      // Relève du villageois à terre : un clic dessus lance le timer de 1 h.
+      if (eng.villager.hp <= 0.8 && dist(x, y, eng.villager.x, eng.villager.y) < 6) { act("reviveVillager"); return; }
       if (eng.directive && dist(x, y, eng.directive.x, eng.directive.y) < 8) {
         setModal("chantier");
         return;
@@ -2898,6 +2960,9 @@ function App() {
             <span>⚡ {Math.round(e.villager.energy)}</span>
             <span>🎒 {Math.floor(invTotal(e.villager.inv))}/{carryCap(e)}</span>
             <span>💎 {e.villager.premiumLocked.toFixed(2)}</span>
+            {e.villager.hp <= 0.8 && <span>{e.villager.downUntil > 0 ? "🩹 relève..." : "💀 à terre"}</span>}
+            {e.villager.buffPower > e.clock && <span>💥 x3</span>}
+            {e.villager.buffGuard > e.clock && <span>🛡️ ÷2</span>}
           </div>
         ) : (
           <div className="flex items-center gap-3 border-t border-white/10 bg-black/70 px-3 py-1.5 text-[10px]">
@@ -2912,6 +2977,7 @@ function App() {
           {(role === "villageois"
             ? [
               { icon: "🎒", label: "Sac", id: "sac" },
+              { icon: "⚔️", label: "Combat", id: "skills" },
               { icon: "🏦", label: "Mairie", id: "mairie" },
               { icon: "🗺️", label: "Carte", id: "carteV" },
               { icon: "💬", label: "Chat", id: "chat" },
@@ -2932,6 +2998,35 @@ function App() {
         </div>
 
         {/* Fenêtres (modales) */}
+        {modal === "skills" && (
+          <Modal title="⚔️ Compétences (consomment de l'énergie)" onClose={() => setModal(null)}>
+            <div className="flex flex-col gap-2">
+              <button
+                className={`rounded-lg px-4 py-2.5 text-left text-sm font-semibold active:brightness-125 ${e.villager.energy >= 10 ? "bg-red-800" : "bg-white/10 text-white/40"}`}
+                disabled={e.villager.energy < 10}
+                onClick={() => act("skillPower")}
+              >
+                💥 Coup puissant — 10 ⚡<div className="text-[11px] font-normal text-white/70">Vos dégâts sont triplés pendant 1 h de jeu.</div>
+              </button>
+              <button
+                className={`rounded-lg px-4 py-2.5 text-left text-sm font-semibold active:brightness-125 ${e.villager.energy >= 15 ? "bg-emerald-800" : "bg-white/10 text-white/40"}`}
+                disabled={e.villager.energy < 15}
+                onClick={() => act("skillBreath")}
+              >
+                💨 Second souffle — 15 ⚡<div className="text-[11px] font-normal text-white/70">+15 PV immédiatement.</div>
+              </button>
+              <button
+                className={`rounded-lg px-4 py-2.5 text-left text-sm font-semibold active:brightness-125 ${e.villager.energy >= 12 ? "bg-sky-800" : "bg-white/10 text-white/40"}`}
+                disabled={e.villager.energy < 12}
+                onClick={() => act("skillGuard")}
+              >
+                🛡️ Parade — 12 ⚡<div className="text-[11px] font-normal text-white/70">Dégâts subis divisés par 2 pendant 30 min de jeu.</div>
+              </button>
+              <div className="text-[11px] text-white/50">Pendant une attaque (et dans un donjon), la récolte est impossible : ces compétences prennent le relais. Plus tard : classes et arbres de compétences.</div>
+            </div>
+          </Modal>
+        )}
+
         {modal === "sac" && (
           <Modal title="🎒 Sac et compétences" onClose={() => setModal(null)}>
             <div className="flex flex-col gap-3">
@@ -3096,6 +3191,8 @@ function App() {
                 <li>🍞 <b>Énergie</b> : marcher coûte très peu ; récolter fatigue. Mangez un <b>pain</b> de votre inventaire (bouton 🍞, même en marchant) pour +20 énergie. Le repos à la mairie est <b>gratuit mais très lent</b> (~3 h réelles à x1 pour 100 énergie) ; une taverne (puis sa niveau 2) récupère l'énergie bien plus vite, mais <b>coûte du pain</b> (1 pain pour 10 énergie).</li>
                 <li>🧱 <b>Muraille</b> : 4 tronçons indépendants (nord-est, sud-est, sud-ouest, nord-ouest) formant un cercle de 14 cases de diamètre, percé de 4 portes (nord, est, sud, ouest). Impossible de traverser un tronçon : habitants comme gobelins passent par les portes... mais la horde peut aussi casser un tronçon pour entrer. Le maire clique un tronçon (ou la carte près du mur) pour le réparer (pierre) ou le renforcer au niveau 2. Chaque tronçon offre 4 <b>emplacements prédéfinis de tours de guet</b> (2 côté portes, 2 répartis sur l'arc) : une tour décoche des flèches sur les gobelins à portée, et se renforce (portée, dégâts, cadence).</li>
                 <li>😴 <b>Épuisement</b> : à énergie 0, toutes les actions continuent mais 3× plus lentement. Repos à la mairie ou à la taverne pour récupérer.</li>
+                <li>💀 <b>À terre</b> : quand le villageois tombe à 0,8 PV (ou moins), il s'effondre sur place. Le <b>maire doit cliquer sur lui</b> sur la carte pour lancer la relève : <b>1 h de jeu</b> plus tard, il se relève avec 50 PV, puis regagne santé et énergie à la mairie (ou à la taverne).</li>
+                <li>⚔️ <b>Compétences</b> : pendant une attaque (et dans un donjon), la récolte est impossible — à la place, le villageois peut dépenser de l'énergie en compétences : 💥 Coup puissant (dégâts x3), 💨 Second souffle (+15 PV), 🛡️ Parade (dégâts ÷2). Des classes avec arbres de compétences arriveront plus tard.</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
                 <li>🔨 <b>Forge à construire</b> : il n'y a pas de forge au départ. Le maire construit la Forge, puis lance la <b>recherche</b> des recettes une par une (gourdin, lingot de fer, épée) : chaque recherche coûte des ressources ET du temps. Le villageois ne peut forger que les recettes dont la recherche est achevée, sur place à la forge.</li>
                 <li>⛩️ <b>Trois autels</b> à des distances croissantes (un proche du village, un à mi-distance, un au plus loin), que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
