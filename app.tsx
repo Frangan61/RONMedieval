@@ -153,6 +153,46 @@ function gatePoint(deg: number): { x: number; y: number } {
 }
 function wallSegLabel(id: WallSegId): string { return WALL_SEGS.find((s) => s.id === id)?.name ?? id; }
 
+// Tours de guet : 4 emplacements PRÉDÉFINIS par tronçon (2 aux extrémités,
+// côté portes, et 2 répartis équitablement sur l'arc). Une tour tire des
+// flèches sur les gobelins pendant l'attaque ; le maire la construit puis la
+// renforce (portée, dégâts, cadence). Indices : [niv1, niv2, niv3].
+const TOWER_RANGE = [45, 60, 75];        // portée de tir (unités de carte)
+const TOWER_DMG = [8, 14, 22];           // dégâts par flèche
+const TOWER_INTERVAL = [5, 3.5, 2.5];    // minutes de jeu entre deux flèches
+const TOWER_NEED: Partial<Record<ResKey, number>>[] = [
+  { bois: 60, pierre: 40 },   // construire (niv. 1)
+  { bois: 60, pierre: 80 },   // renforcer (niv. 2)
+  { bois: 120, pierre: 140 }, // renforcer (niv. 3)
+];
+const TOWER_MIN = [120, 180, 240];       // durées de chantier (minutes de jeu)
+const TOWER_FRACTIONS = [0, 1 / 3, 2 / 3, 1];
+const TOWER_SLOTS: { id: string; seg: WallSegId; angle: number; name: string }[] = (() => {
+  const ranges: Record<WallSegId, [number, number, string, string]> = {
+    NE: [-90, 0, "N", "E"],
+    SE: [0, 90, "E", "S"],
+    SO: [90, 180, "S", "O"],
+    NO: [-180, -90, "O", "N"],
+  };
+  const out: { id: string; seg: WallSegId; angle: number; name: string }[] = [];
+  for (const seg of WALL_SEGS) {
+    const [ga, gb, na, nb] = ranges[seg.id];
+    const a1 = ga + GATE_HALF_DEG, a2 = gb - GATE_HALF_DEG;
+    TOWER_FRACTIONS.forEach((f, i) => {
+      out.push({
+        id: `${seg.id}-${i}`, seg: seg.id, angle: a1 + (a2 - a1) * f,
+        name: i === 0 ? `côté porte ${na}` : i === 3 ? `côté porte ${nb}` : i === 1 ? "tiers d'arc" : "deux tiers d'arc",
+      });
+    });
+  }
+  return out;
+})();
+function slotPoint(slot: { angle: number }): { x: number; y: number } { return gatePoint(slot.angle); }
+function towerSlotLabel(id: string): string {
+  const s = TOWER_SLOTS.find((x) => x.id === id);
+  return s ? `Tour ${s.seg} · ${s.name}` : "Tour de guet";
+}
+
 // Terrain : montagne (nord-est) et rivière (traverse le sud)
 // Formes du terrain (servent à classifier les cases : voir TERRAIN plus bas).
 // Montagne : polygone nord-est. Rivière : 3 courbes de Bézier traversant le sud.
@@ -198,6 +238,10 @@ const UNLOCK_COST: Record<CraftRecipe, Partial<Record<ResKey, number>>> = {
   lingotFer: { pierre: 30 },
   epeeFer: { pierre: 50, fer: 5 },
 };
+
+// La recherche d'une recette prend du temps en plus de son coût : le maire
+// lance la recherche, elle s'achève plus tard (et débloque la recette).
+const RESEARCH_MIN: Record<CraftRecipe, number> = { gourdin: 60, lingotFer: 120, epeeFer: 240 };
 
 type CraftRecipe = "gourdin" | "lingotFer" | "epeeFer";
 
@@ -245,8 +289,10 @@ type Engine = {
   clan: Inv;
   atelierLevel: number;
   taverneLevel: number;
-  directive: null | { bld: BuildingId; x: number; y: number; endsAt: number; upg?: boolean };
+  directive: null | { bld?: BuildingId; towerSlot?: string; towerLvl?: number; x: number; y: number; endsAt: number; upg?: boolean };
   builds: { bld: BuildingId; x: number; y: number; hp?: number; lvl?: number }[];
+  towers: { slot: string; lvl: number; lastShotAt: number; targetId: string | null }[];
+  research: null | { recipe: CraftRecipe; endsAt: number };
   plan: BuildingId[];
   order: null | { text: string; at: number };
   unlocked: CraftRecipe[];
@@ -298,13 +344,15 @@ function newEngine(): Engine {
     taverneLevel: 0,
     directive: null,
     builds: [],
+    towers: [],
+    research: null,
     plan: [],
     order: null,
     unlocked: [],
     pictos: [],
     chat: [{
       id: 1, from: "systeme", at: 8 * 60,
-      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare), et débloque les recettes de forge une par une. La horde attaquera le jour 2 à 20h00.",
+      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. La horde attaquera le jour 2 à 20h00.",
     }],
     lastVillagerMsg: -9999,
     goblins: [],
@@ -401,6 +449,15 @@ function tick(e: Engine, dtMin: number) {
 
   e.pictos = e.pictos.filter((p) => p.expiresAt > e.clock);
 
+  // Recherche de recettes : le déblocage s'achève ici (coût payé au lancement).
+  if (e.research && e.clock >= e.research.endsAt) {
+    const r = e.research.recipe;
+    e.unlocked.push(r);
+    e.research = null;
+    pushLog(e, `🔬 Recherche achevée à la forge : ${CRAFTS[r].label}.`);
+    pushChat(e, "systeme", `🔬 Recette débloquée : ${CRAFTS[r].label}. Le villageois peut la forger.`);
+  }
+
   if (v.hp <= 0) {
     if (v.downUntil === 0) v.downUntil = e.clock + 360;
     v.status = "À terre ! Retour à la mairie dans un moment...";
@@ -414,7 +471,7 @@ function tick(e: Engine, dtMin: number) {
 
   stepMayor(e, dtMin);
 
-  if (e.waveState === "active") stepGoblins(e, dtMin);
+  if (e.waveState === "active") { stepTowers(e); stepGoblins(e, dtMin); }
 }
 
 function moveToward(pos: { x: number; y: number }, tx: number, ty: number, dtMin: number, speed = SPEED_WALK): boolean {
@@ -462,6 +519,47 @@ function steerAroundWall(e: Engine, pos: { x: number; y: number }, tx: number, t
     if (cost < bestCost) { bestCost = cost; best = gp; }
   }
   return best;
+}
+
+// Retire un gobelin vaincu (par le villageois ou une flèche) et déclenche la
+// repousse de la horde si c'était le dernier.
+function removeGoblin(e: Engine, id: string, cause: string) {
+  e.goblins = e.goblins.filter((x) => x.id !== id);
+  if (e.goblins.length === 0 && e.waveState === "active") {
+    e.waveState = "repulsed";
+    pushLog(e, `🎉 La horde a été repoussée (${cause}) ! Le village est sauf... pour cette fois.`);
+  }
+}
+
+// Libellé du chantier en cours (bâtiment ou tour de guet).
+function chantierInfo(d: NonNullable<Engine["directive"]>): { icon: string; label: string } {
+  if (d.towerSlot) return { icon: "🏹", label: `${towerSlotLabel(d.towerSlot)} (niv. ${d.towerLvl ?? 1})` };
+  const def = BUILDINGS[d.bld as BuildingId];
+  return { icon: def.icon, label: def.label };
+}
+function chantierBuildMin(d: NonNullable<Engine["directive"]>): number {
+  return d.towerSlot ? TOWER_MIN[(d.towerLvl ?? 1) - 1] : BUILDINGS[d.bld as BuildingId].buildMin;
+}
+
+// Les tours de guet tirent toutes seules sur le gobelin le plus proche à portée.
+function stepTowers(e: Engine) {
+  for (const t of e.towers) {
+    const slot = TOWER_SLOTS.find((s) => s.id === t.slot);
+    if (!slot) continue;
+    const p = slotPoint(slot);
+    if (e.clock - t.lastShotAt < TOWER_INTERVAL[t.lvl - 1]) continue;
+    let best: Goblin | null = null, bestD = TOWER_RANGE[t.lvl - 1];
+    for (const g of e.goblins) {
+      const d = dist(p.x, p.y, g.x, g.y);
+      if (d < bestD) { bestD = d; best = g; }
+    }
+    if (best) {
+      t.lastShotAt = e.clock;
+      t.targetId = best.id;
+      best.hp -= TOWER_DMG[t.lvl - 1];
+      if (best.hp <= 0) removeGoblin(e, best.id, "flèches des tours");
+    }
+  }
 }
 
 function stepVillager(e: Engine, dtMin: number) {
@@ -552,14 +650,10 @@ function stepVillager(e: Engine, dtMin: number) {
         v.hp -= (6 / 60) * dtMin;
         v.status = "Combat au corps à corps !";
         if (g.hp <= 0) {
-          e.goblins = e.goblins.filter((x) => x.id !== g.id);
+          removeGoblin(e, g.id, "par le villageois");
           v.task = { kind: "idle" };
           v.status = "Gobelin vaincu !";
           pushLog(e, "Un gobelin a été vaincu par le villageois.");
-          if (e.goblins.length === 0 && e.waveState === "active") {
-            e.waveState = "repulsed";
-            pushLog(e, "🎉 La horde a été repoussée ! Le village est sauf... pour cette fois.");
-          }
         }
         if (v.energy <= 0 && !isSticky(v.status)) v.status = "Actions ralenties (énergie à 0) : combat au ralenti.";
         return;
@@ -746,9 +840,21 @@ function stepMayor(e: Engine, dtMin: number) {
     if (dist(m.x, m.y, i * 10 + 5, j * 10 + 5) < REVEAL_RADIUS) e.revealed.add(`${i},${j}`);
   }
   // Le maire reste à la mairie : pas de déplacement.
-  if (e.directive && e.clock >= e.directive.endsAt) {
-    const def = BUILDINGS[e.directive.bld];
-    const b = { bld: e.directive.bld, x: e.directive.x, y: e.directive.y };
+  if (e.directive && e.clock >= e.directive.endsAt && e.directive.towerSlot) {
+    // Chantier de tour de guet : construction (niv. 1) ou renfort (niv. 2-3).
+    const d = e.directive;
+    const t = e.towers.find((x) => x.slot === d.towerSlot);
+    const lvl = d.towerLvl ?? 1;
+    if (t) t.lvl = lvl;
+    else e.towers.push({ slot: d.towerSlot, lvl, lastShotAt: -9999, targetId: null });
+    pushLog(e, lvl === 1
+      ? `🏹 ${towerSlotLabel(d.towerSlot)} est construite : elle décoche des flèches sur les gobelins à portée !`
+      : `🏹 ${towerSlotLabel(d.towerSlot)} passe au niveau ${lvl} : portée, dégâts et cadence améliorés !`);
+    e.directive = null;
+  }
+  if (e.directive && !e.directive.towerSlot && e.clock >= e.directive.endsAt) {
+    const def = BUILDINGS[e.directive.bld as BuildingId];
+    const b = { bld: e.directive.bld as BuildingId, x: e.directive.x, y: e.directive.y };
     if (b.bld === "champ") {
       e.builds.push(b);
       e.nodes.push({ id: `champ-${e.nextId++}`, label: "Champ du village", kind: "ble", x: b.x, y: b.y, stock: 150, maxStock: 150, icon: "🌾", regen: 8 });
@@ -1037,17 +1143,45 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         return <text key={`g${deg}`} x={gx} y={gy + 1.6} textAnchor="middle" fontSize={3.4} fill="#e8d9a0">▤</text>;
       })}
 
+      {/* Tours de guet : emplacements prédéfinis sur les tronçons construits */}
+      {WALL_SEGS.map((seg) => {
+        if (!e.builds.some((x) => x.bld === `muraille${seg.id}`)) return null;
+        return TOWER_SLOTS.filter((s) => s.seg === seg.id).map((s) => {
+          const t = e.towers.find((x) => x.slot === s.id);
+          const p = slotPoint(s);
+          const shooting = t && t.targetId && e.clock - t.lastShotAt < 2 ? e.goblins.find((x) => x.id === t.targetId) : null;
+          return (
+            <g key={`tw${s.id}`} opacity={full || e.revealed.has(tileKey(TOWN.x, TOWN.y)) ? 1 : 0}>
+              {shooting && <line x1={p.x} y1={p.y} x2={shooting.x} y2={shooting.y} stroke="#e8d9a0" strokeWidth={0.4} opacity={0.8} />}
+              {t ? (
+                <g>
+                  <circle cx={p.x} cy={p.y} r={3.2} fill="#7a6a4a" stroke="#e8d9a0" strokeWidth={0.5} />
+                  <text x={p.x} y={p.y + 1.8} textAnchor="middle" fontSize={3.2}>🏹</text>
+                  <text x={p.x} y={p.y + 6.8} textAnchor="middle" fontSize={2.6} fill="#e8d9a0">niv. {t.lvl}</text>
+                </g>
+              ) : (
+                <g opacity={0.55}>
+                  <circle cx={p.x} cy={p.y} r={2.6} fill="none" stroke="#e8d9a0" strokeWidth={0.4} strokeDasharray="1 1" />
+                  <text x={p.x} y={p.y + 1.6} textAnchor="middle" fontSize={2.8}>🏹</text>
+                </g>
+              )}
+            </g>
+          );
+        });
+      })}
+
       {/* Chantier en cours : cadrillage en pointillés avec avancement (visible comme un bâtiment) */}
       {e.directive && (() => {
         const d = e.directive;
         if (!full && !e.revealed.has(tileKey(d.x, d.y))) return null;
-        const def = BUILDINGS[d.bld];
-        const done = Math.max(0, Math.min(1, (e.clock - (d.endsAt - def.buildMin)) / def.buildMin));
+        const info = chantierInfo(d);
+        const bm = chantierBuildMin(d);
+        const done = Math.max(0, Math.min(1, (e.clock - (d.endsAt - bm)) / bm));
         return (
           <g key="site">
             <rect x={d.x - 5} y={d.y - 4.5} width={10} height={9} rx={0.8} fill="rgba(240,192,64,0.08)"
               stroke="#f0c040" strokeWidth={0.6} strokeDasharray="1.6 1.2" />
-            <text x={d.x} y={d.y + 2.2} textAnchor="middle" fontSize={5} opacity={0.55}>{def.icon}</text>
+            <text x={d.x} y={d.y + 2.2} textAnchor="middle" fontSize={5} opacity={0.55}>{info.icon}</text>
             <text x={d.x} y={d.y - 6} textAnchor="middle" fontSize={2.8} fill="#f0c040">Chantier {Math.round(done * 100)} %</text>
           </g>
         );
@@ -1288,6 +1422,7 @@ function ForgeCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => v
   return (
     <div className="border-t border-white/10 bg-stone-900/80 px-3 py-2">
       <div className="mb-1 text-[11px] font-semibold text-amber-200">🔨 Forge</div>
+      {e.research && <div className="mb-1 text-[11px] text-amber-300">🔬 Recherche en cours : {CRAFTS[e.research.recipe].label} ({Math.max(0, Math.ceil(e.research.endsAt - e.clock))} min de jeu restantes).</div>}
       {open.length === 0 && <div className="mb-1 text-[11px] text-white/50">Aucune recette débloquée : le maire doit les débloquer (📜 Ordres, coffre de clan).</div>}
       <div className="flex flex-wrap gap-2">
         {open.map((r) => {
@@ -1340,11 +1475,11 @@ function MayorStatusCard({ e }: { e: Engine }) {
 
 function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: string, payload?: any) => void; pendingBuild: BuildingId | null; cancelBuild: () => void }) {
   if (e.directive) {
-    const def = BUILDINGS[e.directive.bld];
+    const info = chantierInfo(e.directive);
     const rest = Math.max(0, Math.ceil(e.directive.endsAt - e.clock));
     return (
       <Card title="Chantier en cours (1 maximum)">
-        <div className="text-xs font-semibold">{def.icon} {def.label}</div>
+        <div className="text-xs font-semibold">{info.icon} {info.label}</div>
         <div className="mt-1 text-xs text-white/70">Terminé à {clockLabel(e.directive.endsAt)} ({rest} min de jeu restantes).</div>
       </Card>
     );
@@ -1356,11 +1491,9 @@ function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: 
       <Card title="Placement du bâtiment" tone="amber">
         <div className="text-xs">Touchez la carte pour placer : <b>{def.label}</b>.</div>
         <div className="mt-1 text-[11px] text-white/60">
-          {pendingBuild.startsWith("muraille")
-            ? "Ce tronçon de muraille se dresse tout seul sur son arc (entre deux portes) : touchez n'importe où pour lancer le chantier."
-            : inside
-              ? "Ce bâtiment doit être dans l'enceinte du village : à l'intérieur du cercle en pointillés autour de la mairie."
-              : "Ce bâtiment peut être placé même en dehors du village (pensez à le mettre près des forêts pour l'atelier)."}
+          {inside
+            ? "Ce bâtiment doit être dans l'enceinte du village : à l'intérieur du cercle en pointillés autour de la mairie."
+            : "Ce bâtiment peut être placé même en dehors du village (pensez à le mettre près des forêts pour l'atelier)."}
         </div>
         <button className="mt-2 w-full rounded-lg bg-red-900/60 px-3 py-2 text-[11px] text-white active:bg-red-800" onClick={cancelBuild}>Annuler</button>
       </Card>
@@ -1376,7 +1509,7 @@ function BuildCard({ e, act, pendingBuild, cancelBuild }: { e: Engine; act: (a: 
   );
   return (
     <Card title="Construire (maire) : placement libre">
-      <div className="mb-2 text-[11px] text-white/50">Les ressources sont prises dans le coffre de clan. Choisissez un bâtiment, puis touchez la carte pour le placer où vous voulez. Astuce : cliquez un bâtiment déjà construit pour le gérer (détails, améliorations, déblocage des recettes de la Forge).</div>
+      <div className="mb-2 text-[11px] text-white/50">Les ressources sont prises dans le coffre de clan. Choisissez un bâtiment, puis touchez la carte pour le placer où vous voulez (les tronçons de muraille se lancent directement : leur place est prédéfinie). Astuce : cliquez un bâtiment déjà construit pour le gérer, ou la muraille pour ses tours.</div>
       {buildable.map((id) => {
         const def = BUILDINGS[id];
         const can = (Object.keys(def.need) as ResKey[]).every((k) => e.clan[k] >= def.need[k]);
@@ -1438,13 +1571,17 @@ function PlanCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => vo
 
 function SiteCard({ e }: { e: Engine }) {
   const d = e.directive!;
-  const def = BUILDINGS[d.bld];
-  const done = Math.max(0, Math.min(1, (e.clock - (d.endsAt - def.buildMin)) / def.buildMin));
+  const info = chantierInfo(d);
+  const bm = chantierBuildMin(d);
+  const done = Math.max(0, Math.min(1, (e.clock - (d.endsAt - bm)) / bm));
   const rest = Math.max(0, Math.ceil(d.endsAt - e.clock));
+  const lvl = d.towerLvl ?? 1;
   return (
     <Card title="Chantier en cours" tone="amber">
-      <div className="text-sm font-semibold">{def.icon} {def.label}</div>
-      <div className="mt-1 text-xs text-white/70">{def.gain}.</div>
+      <div className="text-sm font-semibold">{info.icon} {info.label}</div>
+      {d.towerSlot
+        ? <div className="mt-1 text-xs text-white/70">Portée {TOWER_RANGE[lvl - 1]} · {TOWER_DMG[lvl - 1]} dégâts par flèche · une flèche toutes les {TOWER_INTERVAL[lvl - 1]} min de jeu.</div>
+        : <div className="mt-1 text-xs text-white/70">{BUILDINGS[d.bld as BuildingId].gain}.</div>}
       <div className="mt-2">
         <Bar label={`Avancement (${Math.round(done * 100)} %)`} value={done * 100} max={100} color="#f0c040" />
       </div>
@@ -1472,7 +1609,7 @@ function BuildingCard({ e, act, idx, close }: { e: Engine; act: (a: string, payl
 
       {b.bld === "forge" && (
         <div className="mt-2">
-          <div className="mb-2 text-[11px] text-white/50">Débloquez les recettes (payé avec le coffre de clan). La recette devient forgeable par le villageois, sur place.</div>
+          <div className="mb-2 text-[11px] text-white/50">Recherchez les recettes (coût en ressources ET temps de recherche, payés avec le coffre de clan). Une fois achevée, la recette devient forgeable par le villageois, sur place.</div>
           {(Object.keys(CRAFTS) as CraftRecipe[]).map((r) => {
             const c = CRAFTS[r];
             const cost = UNLOCK_COST[r];
@@ -1482,11 +1619,15 @@ function BuildingCard({ e, act, idx, close }: { e: Engine; act: (a: string, payl
               <div key={r} className="mb-1 flex items-center justify-between rounded-lg bg-white/5 px-2 py-1.5 text-xs">
                 <span>
                   {c.label}
-                  {!done && <span className="ml-1 text-white/50">({Object.entries(cost).map(([k, n]) => `${n} ${RES[k as ResKey].label.toLowerCase()}`).join(" + ")})</span>}
+                  {!done && <span className="ml-1 text-white/50">({Object.entries(cost).map(([k, n]) => `${n} ${RES[k as ResKey].label.toLowerCase()}`).join(" + ")} · {RESEARCH_MIN[r] / 60} h de recherche)</span>}
                 </span>
                 {done
                   ? <span className="text-emerald-400">✓ débloquée</span>
-                  : <button className="rounded bg-emerald-800/70 px-2.5 py-1.5 text-[10px] text-white active:bg-emerald-700 disabled:opacity-40" disabled={!can} onClick={() => act("unlockRecipe", r)}>Débloquer</button>}
+                  : e.research?.recipe === r
+                    ? <span className="text-amber-300">🔬 recherche… {Math.max(0, Math.ceil(e.research.endsAt - e.clock))} min</span>
+                    : e.research
+                      ? <span className="text-white/40">recherche en cours</span>
+                      : <button className="rounded bg-emerald-800/70 px-2.5 py-1.5 text-[10px] text-white active:bg-emerald-700 disabled:opacity-40" disabled={!can} onClick={() => act("unlockRecipe", r)}>🔍 Rechercher</button>}
               </div>
             );
           })}
@@ -1559,6 +1700,41 @@ function WallCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => vo
                   ⬆️ Renfort niv. 2 (300 pts)
                 </button>
               )}
+            </div>
+            <div className="mt-2 border-t border-white/10 pt-2">
+              <div className="mb-1 text-[11px] font-semibold text-white/70">🏹 Tours de guet (emplacements prédéfinis)</div>
+              {TOWER_SLOTS.filter((s) => s.seg === seg.id).map((s) => {
+                const t = e.towers.find((x) => x.slot === s.id);
+                if (!t) {
+                  const need = TOWER_NEED[0];
+                  const can = (Object.keys(need) as ResKey[]).every((k) => e.clan[k] >= (need[k] ?? 0));
+                  return (
+                    <button key={s.id} className="mb-1 w-full rounded-lg bg-white/10 px-2 py-1.5 text-left text-[11px] active:bg-white/20 disabled:opacity-40"
+                      disabled={!canDirect || !can}
+                      onClick={() => act("buildTower", s.id)}>
+                      🏗️ Construire la tour ({s.name}) · {Object.entries(need).map(([k, n]) => `${n} ${RES[k as ResKey].label.toLowerCase()}`).join(" + ")} · {TOWER_MIN[0] / 60} h
+                    </button>
+                  );
+                }
+                const nextNeed = t.lvl < 3 ? TOWER_NEED[t.lvl] : null;
+                const canUp = nextNeed ? (Object.keys(nextNeed) as ResKey[]).every((k) => e.clan[k] >= (nextNeed[k] ?? 0)) : false;
+                return (
+                  <div key={s.id} className="mb-1 rounded-lg bg-white/5 px-2 py-1.5 text-[11px]">
+                    <div className="flex items-center justify-between">
+                      <span>🏹 Tour {s.name} — niv. {t.lvl}</span>
+                      <span className="text-white/50">portée {TOWER_RANGE[t.lvl - 1]} · {TOWER_DMG[t.lvl - 1]} dég. / {TOWER_INTERVAL[t.lvl - 1]} min</span>
+                    </div>
+                    {nextNeed && (
+                      <button className="mt-1 w-full rounded-lg bg-emerald-800/70 px-2 py-1.5 text-[11px] text-white active:bg-emerald-700 disabled:opacity-40"
+                        disabled={!canDirect || !canUp}
+                        onClick={() => act("upgradeTower", s.id)}>
+                        ⬆️ Niv. {t.lvl + 1} : portée {TOWER_RANGE[t.lvl]} · {TOWER_DMG[t.lvl]} dég. / {TOWER_INTERVAL[t.lvl]} min · {Object.entries(nextNeed).map(([k, n]) => `${n} ${RES[k as ResKey].label.toLowerCase()}`).join(" + ")} · {TOWER_MIN[t.lvl] / 60} h
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {!canDirect && <div className="text-[10px] text-white/40">Un chantier est déjà en cours : les tours aussi attendent leur tour.</div>}
             </div>
           </div>
         );
@@ -1740,6 +1916,23 @@ function App() {
   const e = engineRef.current;
   const ctx = contextAction(e);
 
+  // Lancement direct d'un tronçon de muraille : emplacement prédéfini, aucun clic.
+  const startWall = (eng: Engine, segId: WallSegId) => {
+    const bldId = `muraille${segId}` as BuildingId;
+    if (eng.directive || eng.builds.some((b) => b.bld === bldId)) return;
+    const def = BUILDINGS[bldId];
+    const missing = (Object.keys(def.need) as ResKey[]).filter((k) => eng.clan[k] < def.need[k]);
+    if (missing.length > 0) {
+      eng.mayor.status = `Il manque au coffre de clan : ${missing.map((k) => `${def.need[k] - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
+      return;
+    }
+    (Object.keys(def.need) as ResKey[]).forEach((k) => { eng.clan[k] -= def.need[k]; });
+    const seg = WALL_SEGS.find((s) => s.id === segId)!;
+    const D = Math.PI / 180;
+    eng.directive = { bld: bldId, x: TOWN.x + VILLAGE_R * Math.cos(seg.mid * D), y: TOWN.y + VILLAGE_R * Math.sin(seg.mid * D), endsAt: eng.clock + def.buildMin };
+    pushChat(eng, "systeme", `🏗️ Chantier lancé : ${def.label} (${def.buildMin / 60} h de jeu).`);
+  };
+
   const act = (a: string, payload?: any) => {
     const eng = engineRef.current;
     const v = eng.villager;
@@ -1801,8 +1994,14 @@ function App() {
         break;
       }
       case "chooseBuild": {
-        setPendingBuild(payload as BuildingId);
-        setModal(null);
+        const id = payload as BuildingId;
+        if (id.startsWith("muraille")) {
+          // Emplacement prédéfini : le tronçon se lance directement, sans clic sur la carte.
+          startWall(eng, id.slice("muraille".length) as WallSegId);
+        } else {
+          setPendingBuild(id);
+          setModal(null);
+        }
         break;
       }
       case "mayorMsg": pushChat(eng, "maire", payload); break;
@@ -1824,17 +2023,18 @@ function App() {
         break;
       }
       case "unlockRecipe": {
+        // Recherche de recette : coût en ressources + temps de recherche.
         const r = payload as CraftRecipe;
-        if (!eng.builds.some((b) => b.bld === "forge") || eng.unlocked.includes(r)) break;
+        if (!eng.builds.some((b) => b.bld === "forge") || eng.unlocked.includes(r) || eng.research) break;
         const cost = UNLOCK_COST[r];
         const missing = (Object.keys(cost) as ResKey[]).filter((k) => eng.clan[k] < (cost[k] ?? 0));
         if (missing.length > 0) {
-          m.status = `Il manque au coffre de clan pour débloquer ${CRAFTS[r].label} : ${missing.map((k) => `${(cost[k] ?? 0) - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
+          m.status = `Il manque au coffre de clan pour la recherche ${CRAFTS[r].label} : ${missing.map((k) => `${(cost[k] ?? 0) - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
           break;
         }
         (Object.keys(cost) as ResKey[]).forEach((k) => { eng.clan[k] -= cost[k] ?? 0; });
-        eng.unlocked.push(r);
-        pushChat(eng, "systeme", `🔨 Recette débloquée à la forge : ${CRAFTS[r].label}. Le villageois peut la forger.`);
+        eng.research = { recipe: r, endsAt: eng.clock + RESEARCH_MIN[r] };
+        pushChat(eng, "systeme", `🔬 Recherche lancée à la forge : ${CRAFTS[r].label} (${RESEARCH_MIN[r] / 60} h de jeu). La recette sera forgeable une fois achevée.`);
         break;
       }
       case "upgradeBld": {
@@ -1862,21 +2062,39 @@ function App() {
         break;
       }
       case "clearOrder": eng.order = null; break;
-      case "buildWall": {
-        const segId = payload as WallSegId;
-        const bldId = `muraille${segId}` as BuildingId;
-        if (eng.directive || eng.builds.some((b) => b.bld === bldId)) break;
-        const def = BUILDINGS[bldId];
-        const missing = (Object.keys(def.need) as ResKey[]).filter((k) => eng.clan[k] < def.need[k]);
+      case "buildWall": startWall(eng, payload as WallSegId); break;
+      case "buildTower": {
+        const slotId = payload as string;
+        const slot = TOWER_SLOTS.find((s) => s.id === slotId);
+        if (!slot || eng.directive || eng.towers.some((t) => t.slot === slotId)) break;
+        if (!eng.builds.some((b) => b.bld === `muraille${slot.seg}`)) break; // il faut son tronçon
+        const need = TOWER_NEED[0];
+        const missing = (Object.keys(need) as ResKey[]).filter((k) => eng.clan[k] < (need[k] ?? 0));
         if (missing.length > 0) {
-          m.status = `Il manque au coffre de clan : ${missing.map((k) => `${def.need[k] - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
+          m.status = `Il manque au coffre de clan : ${missing.map((k) => `${(need[k] ?? 0) - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
           break;
         }
-        (Object.keys(def.need) as ResKey[]).forEach((k) => { eng.clan[k] -= def.need[k]; });
-        const seg = WALL_SEGS.find((s) => s.id === segId)!;
-        const D = Math.PI / 180;
-        eng.directive = { bld: bldId, x: TOWN.x + VILLAGE_R * Math.cos(seg.mid * D), y: TOWN.y + VILLAGE_R * Math.sin(seg.mid * D), endsAt: eng.clock + def.buildMin };
-        pushChat(eng, "systeme", `🏗️ Chantier lancé : ${def.label} (${def.buildMin / 60} h de jeu).`);
+        (Object.keys(need) as ResKey[]).forEach((k) => { eng.clan[k] -= need[k] ?? 0; });
+        const p = slotPoint(slot);
+        eng.directive = { towerSlot: slotId, towerLvl: 1, x: p.x, y: p.y, endsAt: eng.clock + TOWER_MIN[0] };
+        pushChat(eng, "systeme", `🏗️ Chantier lancé : ${towerSlotLabel(slotId)} (${TOWER_MIN[0] / 60} h de jeu).`);
+        break;
+      }
+      case "upgradeTower": {
+        const slotId = payload as string;
+        const t = eng.towers.find((x) => x.slot === slotId);
+        if (!t || eng.directive || t.lvl >= 3) break;
+        const need = TOWER_NEED[t.lvl];
+        const missing = (Object.keys(need) as ResKey[]).filter((k) => eng.clan[k] < (need[k] ?? 0));
+        if (missing.length > 0) {
+          m.status = `Il manque au coffre de clan : ${missing.map((k) => `${(need[k] ?? 0) - eng.clan[k]} ${RES[k].label.toLowerCase()}`).join(", ")}.`;
+          break;
+        }
+        (Object.keys(need) as ResKey[]).forEach((k) => { eng.clan[k] -= need[k] ?? 0; });
+        const slot = TOWER_SLOTS.find((s) => s.id === slotId)!;
+        const p = slotPoint(slot);
+        eng.directive = { towerSlot: slotId, towerLvl: t.lvl + 1, x: p.x, y: p.y, endsAt: eng.clock + TOWER_MIN[t.lvl] };
+        pushChat(eng, "systeme", `🏗️ Renfort lancé : ${towerSlotLabel(slotId)} niveau ${t.lvl + 1} (${TOWER_MIN[t.lvl] / 60} h de jeu).`);
         break;
       }
       case "repairWall": {
@@ -1931,12 +2149,6 @@ function App() {
     if (INSIDE_VILLAGE.has(pendingBuild) && dist(x, y, TOWN.x, TOWN.y) > VILLAGE_R) {
       m.status = "Ce bâtiment doit être dans l'enceinte du village : à l'intérieur du cercle en pointillés.";
       return;
-    }
-    if (pendingBuild.startsWith("muraille")) {
-      const seg = WALL_SEGS.find((s) => `muraille${s.id}` === pendingBuild)!;
-      const D = Math.PI / 180;
-      x = TOWN.x + VILLAGE_R * Math.cos(seg.mid * D); // le tronçon se dresse sur son arc, pas sur la mairie
-      y = TOWN.y + VILLAGE_R * Math.sin(seg.mid * D);
     }
     const def = BUILDINGS[pendingBuild];
     const missing = (Object.keys(def.need) as ResKey[]).filter((k) => eng.clan[k] < def.need[k]);
@@ -2248,10 +2460,10 @@ function App() {
                 <li>🎒 <b>Petit inventaire</b> : 10 ressources max sur soi. Récoltez, revenez à la mairie, choisissez le dépôt : coffre personnel ou coffre de clan (anonyme, réservé aux constructions du maire).</li>
                 <li>🏗️ <b>Construction libre</b> : le maire choisit un bâtiment dans 📜 Ordres (payé avec le coffre de clan), puis touche la carte pour le placer où il veut. Maisons, champ et tavernes restent dans l'enceinte du village (cercle en pointillés autour de la mairie) ; l'atelier de bûcheron peut sortir des murs, près des forêts.</li>
                 <li>🍺 <b>Tavernes</b> : se reposer à la mairie remonte l'énergie doucement ; une taverne (puis sa niveau 2) récupère l'énergie bien plus vite.</li>
-                <li>🧱 <b>Muraille</b> : 4 tronçons indépendants (nord-est, sud-est, sud-ouest, nord-ouest) formant un cercle de 14 cases de diamètre, percé de 4 portes (nord, est, sud, ouest). Impossible de traverser un tronçon : habitants comme gobelins passent par les portes... mais la horde peut aussi casser un tronçon pour entrer. Le maire clique un tronçon (ou la carte près du mur) pour le réparer (pierre) ou le renforcer au niveau 2.</li>
+                <li>🧱 <b>Muraille</b> : 4 tronçons indépendants (nord-est, sud-est, sud-ouest, nord-ouest) formant un cercle de 14 cases de diamètre, percé de 4 portes (nord, est, sud, ouest). Impossible de traverser un tronçon : habitants comme gobelins passent par les portes... mais la horde peut aussi casser un tronçon pour entrer. Le maire clique un tronçon (ou la carte près du mur) pour le réparer (pierre) ou le renforcer au niveau 2. Chaque tronçon offre 4 <b>emplacements prédéfinis de tours de guet</b> (2 côté portes, 2 répartis sur l'arc) : une tour décoche des flèches sur les gobelins à portée, et se renforce (portée, dégâts, cadence).</li>
                 <li>😴 <b>Épuisement</b> : à énergie 0, toutes les actions continuent mais 3× plus lentement. Repos à la mairie ou à la taverne pour récupérer.</li>
                 <li>📈 <b>Compétences</b> : chaque récolte fait monter le niveau de la ressource récoltée (+4% de vitesse par niveau).</li>
-                <li>🔨 <b>Forge à construire</b> : il n'y a pas de forge au départ. Le maire construit la Forge, puis débloque les recettes une par une (gourdin, lingot de fer, épée) avec le coffre de clan. Le villageois ne peut forger que les recettes débloquées, sur place à la forge.</li>
+                <li>🔨 <b>Forge à construire</b> : il n'y a pas de forge au départ. Le maire construit la Forge, puis lance la <b>recherche</b> des recettes une par une (gourdin, lingot de fer, épée) : chaque recherche coûte des ressources ET du temps. Le villageois ne peut forger que les recettes dont la recherche est achevée, sur place à la forge.</li>
                 <li>⛩️ <b>Trois autels</b> aux directions opposées, que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
                 <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous et ses constructions. Dans 📜 Ordres, il fixe son <b>programme de construction</b> (le projet n°1 s'affiche au village avec les ressources à réunir) et donne des <b>ordres</b> (avec la raison), visibles en bandeau. Il reste à la mairie ; le coffre de clan finance.</li>
                 <li>🧟 <b>Objectif</b> : survivre jusqu'à la fin du jour 3. Le jour 2 à 14h00, des <b>campements gobelins</b> apparaissent sur la carte (montagne au nord-est) : on voit d'où la horde va arriver. À 20h00, les gobelins quittent leurs camps et avancent sur la carte vers le village. Si le maire meurt, tout le monde perd.</li>
