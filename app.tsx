@@ -246,6 +246,55 @@ const WAVE_FIRST_DAY = 2;
 const WAVE_EVERY_DAYS = 3;
 const WAVE_WARN_H = 14;
 const WAVE_START_H = 20;
+// Tribut : avant une attaque, le maire peut payer pour que la vague fasse demi-tour.
+// Le prix grimpe à chaque vague : c'est un report, pas une solution.
+const TRIBUTE_BASE = { ble: 20, pierre: 15 };
+const TRIBUTE_STEP = { ble: 15, pierre: 10 };
+function tributeCost(n: number) {
+  return { ble: TRIBUTE_BASE.ble + TRIBUTE_STEP.ble * n, pierre: TRIBUTE_BASE.pierre + TRIBUTE_STEP.pierre * n };
+}
+
+// ============================================================
+// Donjons : ils « sortent de terre » à des dates fixes (annoncés au chat),
+// salles de monstres + boss, puis s'enfoncent au bout de 4 jours.
+// Le boss garde un équipement UNIQUE (effet permanent, un seul exemplaire).
+// ============================================================
+const DUNGEON_ROOMS = 3;
+const DUNGEON_MOB_HP = [30, 45, 60];
+const DUNGEON_BOSS_HP = 140;
+const DUNGEON_MOB_DPS = 5;   // dégâts/heure infligés au villageois (salles)
+const DUNGEON_BOSS_DPS = 11; // dégâts/heure infligés par le boss
+const DUNGEON_DURATION_MIN = 4 * 1440;
+const DUNGEON_DEFS = [
+  { day: 6, name: "Tertre des Ombres", boss: "Chef de guerre Gobz", x: 120, y: 90, loot: "crocRoi", desc: "Une butte moussue s'est soulevée : une entrée béante descend sous terre." },
+  { day: 13, name: "Crypte Oubliée", boss: "Nécromant Grib", x: 400, y: 400, loot: "bottes", desc: "Une crypte ancienne a jailli du sol ; l'air glacial en sort en souffles." },
+  { day: 20, name: "Antre du Ver de Pierre", boss: "Ver de Pierre ancien", x: 70, y: 380, loot: "sac", desc: "Le sol s'est fendu : un tunnel gigantesque plonge vers des galeries." },
+];
+const ARTIFACTS: Record<string, { icon: string; label: string; desc: string }> = {
+  crocRoi: { icon: "🗡️", label: "Croc du Roi gobelin", desc: "Dégâts x7 au lieu de x4,5 (remplace l'épée en fer)" },
+  bottes: { icon: "🥾", label: "Bottes du coureur", desc: "La marche coûte moitié moins d'énergie" },
+  sac: { icon: "🧳", label: "Sac sans fond", desc: "Portage +6 (16 au lieu de 10)" },
+};
+type Dungeon = {
+  idx: number; x: number; y: number;
+  spawnedAt: number; expiresAt: number;
+  progress: number; // salles vaincues ; DUNGEON_ROOMS = au boss ; DUNGEON_ROOMS+1 = boss vaincu
+  roomHp: number; bossHp: number; lootTaken: boolean;
+};
+// Événements quotidiens : un tirage à 8h00 change la journée.
+const DAY_EVENTS: { id: string; label: string; desc: string; weight: number }[] = [
+  { id: "calme", label: "☀️ Journée calme", desc: "Rien à signaler aujourd'hui.", weight: 3 },
+  { id: "pluie", label: "🌧️ Pluie", desc: "Récolte deux fois plus lente aujourd'hui.", weight: 2 },
+  { id: "fertile", label: "🌾 Journée fertile", desc: "Récolte 50% plus rapide aujourd'hui.", weight: 2 },
+  { id: "marche", label: "🛒 Marché exceptionnel", desc: "Les conversions aux autels rapportent double aujourd'hui.", weight: 1 },
+  { id: "tournee", label: "🍺 Tournée générale", desc: "La taverne est gratuite aujourd'hui.", weight: 1 },
+];
+function rollDayEvent(): string {
+  const total = DAY_EVENTS.reduce((a, ev) => a + ev.weight, 0);
+  let r = Math.random() * total;
+  for (const ev of DAY_EVENTS) { r -= ev.weight; if (r < 0) return ev.id; }
+  return "calme";
+}
 const VICTORY_AT = 30 * 1440;       // une partie parfaite dure un mois
 function waveIndexAt(clock: number): number {
   const day = Math.floor(clock / 1440) + 1;
@@ -318,11 +367,21 @@ type Task =
   | { kind: "gather"; nodeId: string }
   | { kind: "rest" }
   | { kind: "craft"; recipe: CraftRecipe; endsAt: number }
-  | { kind: "fight"; goblinId: string };
+  | { kind: "fight"; goblinId: string }
+  | { kind: "fightRaid"; raidId: string }
+  | { kind: "dungeonFight" };
 
 type Inv = Record<ResKey, number>;
 
 type Goblin = { id: string; x: number; y: number; hp: number };
+// Éclaireurs gobelins : entre les vagues, ils tentent de voler le coffre de clan.
+type Raider = {
+  id: string; x: number; y: number; hp: number;
+  phase: "aller" | "vol" | "fuite" | "gone";
+  homeX: number; homeY: number;    // point de fuite (bord de la carte)
+  stealUntil: number;
+  loot: { k: ResKey; q: number }[]; // butin rendu si l'éclaireur est intercepté
+};
 type Picto = { id: number; x: number; y: number; icon: string; expiresAt: number };
 type ChatMsg = { id: number; from: "villageois" | "maire" | "systeme"; text: string; at: number };
 
@@ -357,6 +416,13 @@ type Engine = {
   chat: ChatMsg[];
   lastVillagerMsg: number;
   goblins: Goblin[];
+  raiders: Raider[];
+  raidDay: number;      // dernier jour où un raid d'éclaireurs a été tiré
+  dungeon: Dungeon | null; // donjon actuellement sorti de terre (null = aucun)
+  dungeonIdx: number;      // nombre de donjons déjà apparus
+  artifacts: string[];     // équipements uniques obtenus (ids dans ARTIFACTS)
+  dayEventId: string;   // événement du jour (id dans DAY_EVENTS)
+  dayEventDay: number;  // jour de l'événement courant
   camps: { id: string; x: number; y: number }[];
   waveIdx: number;
   waveState: "none" | "warned" | "active" | "repulsed";
@@ -413,10 +479,17 @@ function newEngine(): Engine {
     pictos: [],
     chat: [{
       id: 1, from: "systeme", at: 8 * 60,
-      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme, jamais repris). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. Objectif : tenir 30 jours. La horde attaquera le jour 2 à 20h00, puis toutes les 3 jours, de plus en plus forte. Rien ne repousse : ni les gisements, ni le champ (le maire peut le ressemer pour 20 pains quand il est épuisé). Se reposer à la mairie est gratuit mais très lent (~3 h réelles à x1) ; la taverne est bien plus rapide mais coûte du pain (1 pain pour 10 énergie). Marcher coûte très peu d'énergie ; mangez un pain (bouton 🍞, même en marchant) pour +20 énergie. Les zones épuisées : partez chercher plus loin (les gisements lointains sont plus riches).",
+      text: "Bienvenue ! Vous ne portez que 10 ressources : récoltez, revenez à la mairie, déposez au coffre perso ou au coffre de clan (anonyme, jamais repris). La montagne (nord-est) cache la pierre et le fer. Le maire construit librement dans l'enceinte du village (maisons, champ, taverne, forge) ou un peu plus loin (atelier), peut bâtir la muraille en 4 tronçons (passage uniquement par les portes N, E, S, O ; les gobelins peuvent les casser, le maire les répare et y construit des tours de guet), et lance la recherche des recettes de forge (coût + temps) une par une. Objectif : tenir 30 jours. La horde attaquera le jour 2 à 20h00, puis toutes les 3 jours, de plus en plus forte. Rien ne repousse : ni les gisements, ni le champ (le maire peut le ressemer pour 20 pains quand il est épuisé). Se reposer à la mairie est gratuit mais très lent (~3 h réelles à x1) ; la taverne est bien plus rapide mais coûte du pain (1 pain pour 10 énergie). Marcher coûte très peu d'énergie ; mangez un pain (bouton 🍞, même en marchant) pour +20 énergie. Les zones épuisées : partez chercher plus loin (les gisements lointains sont plus riches). Des donjons sortent parfois de terre : leur boss garde un équipement unique.",
     }],
     lastVillagerMsg: -9999,
     goblins: [],
+    raiders: [],
+    raidDay: 1,
+    dungeon: null,
+    dungeonIdx: 0,
+    artifacts: [],
+    dayEventId: "calme",
+    dayEventDay: 1,
     camps: [],
     waveIdx: -1,
     waveState: "none",
@@ -437,6 +510,10 @@ const hourOf = (clock: number) => Math.floor((clock % 1440) / 60);
 const clockLabel = (clock: number) => `Jour ${dayOf(clock)}, ${String(hourOf(clock)).padStart(2, "0")}h00`;
 const tileKey = (x: number, y: number) => `${Math.floor(x / 10)},${Math.floor(y / 10)}`;
 const dpsOf = (w: 0 | 1 | 2) => (w === 0 ? 10 : w === 1 ? 18 : 45);
+// Équipements uniques (donjons) : effets permanents une fois obtenus.
+const attackDps = (e: Engine) => (e.villager.weapon === 2 && e.artifacts.includes("crocRoi") ? 70 : dpsOf(e.villager.weapon));
+const carryCap = (e: Engine) => CARRY_CAP + (e.artifacts.includes("sac") ? 6 : 0);
+const travelDrain = (e: Engine) => (ENERGY_TRAVEL / 60) * (e.artifacts.includes("bottes") ? 0.5 : 1);
 const skillRate = (kind: NodeKind, xp: number, e: Engine) => {
   const base = kind === "bois" ? GATHER_RATE.bois * (e.atelierLevel === 0 ? 1 : e.atelierLevel === 1 ? 1.25 : 1.55) : GATHER_RATE[kind];
   return base * (1 + skillLevel(e.villager.xp[kind as ResKey]) * SKILL_BONUS);
@@ -454,6 +531,8 @@ function taskLabel(t: Task, e: Engine): string {
     case "rest": return "Repos (mairie)";
     case "craft": return `Fabrication : ${CRAFTS[t.recipe].label}`;
     case "fight": return "Combat !";
+    case "fightRaid": return "Poursuite d'un éclaireur !";
+    case "dungeonFight": return "Exploration du donjon !";
   }
 }
 
@@ -494,6 +573,72 @@ function tick(e: Engine, dtMin: number) {
     if (n) n.stock = n.maxStock;
     e.fieldReseedAt = 0;
     pushLog(e, "🌱 Le champ ressemé est à nouveau plein : la récolte peut reprendre.");
+  }
+
+  // Événement du jour : tiré à 8h00 (le jour 1 reste calme).
+  const dayNow = Math.floor(e.clock / 1440) + 1;
+  if (e.dayEventDay < dayNow && e.clock % 1440 >= 8 * 60) {
+    e.dayEventDay = dayNow;
+    e.dayEventId = rollDayEvent();
+    const ev = DAY_EVENTS.find((ev) => ev.id === e.dayEventId)!;
+    pushLog(e, `${ev.label} : ${ev.desc}`);
+    pushChat(e, "systeme", `📅 Jour ${dayNow} — ${ev.label} : ${ev.desc}`);
+  }
+
+  // Éclaireurs gobelins : hors attaque, ils surgissent du bord de la carte et
+  // tentent de voler le coffre de clan. Le villageois peut les intercepter.
+  if (e.waveState !== "active" && e.raidDay < dayNow && e.clock % 1440 >= 9 * 60) {
+    e.raidDay = dayNow;
+    if (Math.random() < 0.65) {
+      const edge = Math.floor(Math.random() * 4);
+      const off = 8 + Math.random() * 30;
+      const hx = edge === 0 ? off : edge === 1 ? 480 - off : edge === 2 ? 240 + (Math.random() * 160 - 80) : off;
+      const hy = edge === 0 ? 8 + Math.random() * 40 : edge === 1 ? 240 + (Math.random() * 160 - 80) : edge === 2 ? 8 + Math.random() * 30 : 480 - off;
+      const count = Math.random() < 0.35 ? 2 : 1;
+      for (let i = 0; i < count; i++) {
+        e.raiders.push({
+          id: `r${dayNow}-${i}`, x: Math.max(4, Math.min(476, hx + i * 5)), y: Math.max(4, Math.min(476, hy + i * 3)),
+          hp: 22, phase: "aller", homeX: hx, homeY: hy, stealUntil: 0, loot: [],
+        });
+      }
+      pushLog(e, "👺 Des éclaireurs gobelins rôdent autour du village !");
+      pushChat(e, "systeme", "👺 Des éclaireurs gobelins ont été repérés : ils vont tenter de voler le coffre de clan ! Touchez-les pour les intercepter avant qu'ils ne s'enfuient avec le butin.");
+    }
+  }
+  for (const r of e.raiders) {
+    if (r.phase === "aller") {
+      moveToward(r, TOWN.x, TOWN.y, dtMin, 30);
+      if (dist(r.x, r.y, TOWN.x, TOWN.y) < 6) { r.phase = "vol"; r.stealUntil = e.clock + 45; }
+    } else if (r.phase === "vol") {
+      if (e.clock >= r.stealUntil) {
+        let toSteal = 4 + Math.floor(Math.random() * 7);
+        for (const k of ["bois", "pierre", "ble", "fer", "lingotFer"] as ResKey[]) {
+          const q = Math.min(Math.floor(e.clan[k]), toSteal);
+          if (q > 0) { e.clan[k] -= q; r.loot.push({ k, q }); toSteal -= q; }
+          if (toSteal <= 0) break;
+        }
+        r.phase = "fuite";
+        pushLog(e, r.loot.length > 0 ? `😤 Un éclaireur s'enfuit avec ${r.loot.reduce((a, l) => a + l.q, 0)} ressources volées !` : "L'éclaireur repart les mains vides (coffre vide)...");
+      }
+    } else if (r.phase === "fuite") {
+      if (moveToward(r, r.homeX, r.homeY, dtMin, 30)) r.phase = "gone";
+    }
+  }
+  e.raiders = e.raiders.filter((r) => r.phase !== "gone");
+
+  // Donjons : ils sortent de terre à des dates fixes (annoncés au chat), puis
+  // s'enfoncent au bout de 4 jours. Aucune icône ne les trahit : on ne les voit
+  // qu'en s'approchant (ou quand le maire les marque d'un pictogramme).
+  if (e.dungeonIdx < DUNGEON_DEFS.length && !e.dungeon && dayNow === DUNGEON_DEFS[e.dungeonIdx].day && e.clock % 1440 >= 8 * 60) {
+    const def = DUNGEON_DEFS[e.dungeonIdx];
+    e.dungeon = { idx: e.dungeonIdx, x: def.x, y: def.y, spawnedAt: e.clock, expiresAt: e.clock + DUNGEON_DURATION_MIN, progress: 0, roomHp: 0, bossHp: 0, lootTaken: false };
+    e.dungeonIdx++;
+    pushLog(e, `🕳️ Un donjon a surgi de terre : ${def.name} !`);
+    pushChat(e, "systeme", `🕳️ Un donjon a surgi de terre quelque part : ${def.name} ! Son boss garde un équipement UNIQUE. Trouvez-le en marchant (il ne se voit qu'en s'approchant) ou attendez que le maire le marque d'un pictogramme. Il s'enfoncera dans 4 jours.`);
+  }
+  if (e.dungeon && e.clock >= e.dungeon.expiresAt) {
+    pushLog(e, `🕳️ Le donjon ${DUNGEON_DEFS[e.dungeon.idx].name} s'est refermé sans être exploré...`);
+    e.dungeon = null;
   }
 
   // Vagues récurrentes : jour 2 puis toutes les 3 jours, de plus en plus fortes.
@@ -658,13 +803,13 @@ function stepVillager(e: Engine, dtMin: number) {
     if (dist(v.x, v.y, tx, ty) > 4) {
       const wp = steerAroundWall(e, v, tx, ty);
       moveToward(v, wp.x, wp.y, dtMin);
-      v.energy = Math.max(0, v.energy - (ENERGY_TRAVEL / 60) * dtMin);
+      v.energy = Math.max(0, v.energy - travelDrain(e) * dtMin);
       v.status = tavern ? "En route vers la taverne pour se reposer..." : "Retour à la mairie...";
     } else {
       const rate = tavern ? REST_RATE_TAVERNE[e.taverneLevel] : REST_RATE_TOWN;
       const gain = Math.min(100 - v.energy, rate * dtMin);
-      if (tavern) {
-        // La taverne est payante : 1 pain / 10 énergie. La mairie reste gratuite.
+      if (tavern && e.dayEventId !== "tournee") {
+        // La taverne est payante : 1 pain / 10 énergie (gratuite pendant une Tournée générale). La mairie reste gratuite.
         const cost = gain * REST_BLE_PER_ENERGY;
         const dispo = v.inv.ble + v.chest.ble;
         if (gain > 0 && dispo < cost) {
@@ -680,7 +825,7 @@ function stepVillager(e: Engine, dtMin: number) {
       v.energy = Math.min(100, v.energy + gain);
       v.hp = Math.min(100, v.hp + (8 / 60) * dtMin);
       v.status = tavern
-        ? `Repos à la taverne (niv. ${e.taverneLevel}) : +${rate} énergie/min (coûte 1 pain / 10 énergie).`
+        ? `Repos à la taverne (niv. ${e.taverneLevel}) : +${rate} énergie/min${e.dayEventId === "tournee" ? " (Tournée générale : gratuite !)" : " (coûte 1 pain / 10 énergie)"}.`
         : "Repos à la mairie : gratuit mais très lent (~3 h réelles à x1 pour tout récupérer). Mangez du pain (🍞) pour récupérer en route.";
     }
     return;
@@ -703,7 +848,7 @@ function stepVillager(e: Engine, dtMin: number) {
     const wp = t.pts[0];
     if (!wp) { v.task = { kind: "idle" }; v.status = "Arrivé."; return; }
     const arrived = moveToward(v, wp.x, wp.y, dt);
-    v.energy = Math.max(0, v.energy - (ENERGY_TRAVEL / 60) * dtMin);
+    v.energy = Math.max(0, v.energy - travelDrain(e) * dtMin);
     if (arrived) {
       const rest = t.pts.slice(1);
       if (rest.length === 0) { v.task = { kind: "idle" }; v.status = "Arrivé."; }
@@ -726,18 +871,28 @@ function stepVillager(e: Engine, dtMin: number) {
     if (!g || g.hp <= 0) { v.task = { kind: "idle" }; v.status = "Cible perdue."; return; }
     tx = g.x; ty = g.y; label = "Gobelin";
   }
+  if (t.kind === "fightRaid") {
+    const r = e.raiders.find((r) => r.id === t.raidId);
+    if (!r || r.hp <= 0 || r.phase === "gone") { v.task = { kind: "idle" }; v.status = "L'éclaireur a disparu."; return; }
+    tx = r.x; ty = r.y; label = "Éclaireur";
+  }
+  if (t.kind === "dungeonFight") {
+    const d = e.dungeon;
+    if (!d) { v.task = { kind: "idle" }; v.status = "Le donjon a disparu."; return; }
+    tx = d.x; ty = d.y; label = "Donjon";
+  }
 
   const needMove = t.kind !== "gather" || dist(v.x, v.y, tx, ty) > 4;
   if (needMove) {
     const wp = steerAroundWall(e, v, tx, ty);
     const detour = wp.x !== tx || wp.y !== ty; // passage forcé par une porte
     const arrived = moveToward(v, wp.x, wp.y, dt);
-    v.energy = Math.max(0, v.energy - (ENERGY_TRAVEL / 60) * dtMin);
+    v.energy = Math.max(0, v.energy - travelDrain(e) * dtMin);
 
     if (t.kind === "fight") {
       const g = e.goblins.find((g) => g.id === (t as any).goblinId)!;
       if (dist(v.x, v.y, g.x, g.y) < 5) {
-        g.hp -= (dpsOf(v.weapon) / 60) * dt;
+        g.hp -= (attackDps(e) / 60) * dt;
         v.hp -= (6 / 60) * dtMin;
         v.status = "Combat au corps à corps !";
         if (g.hp <= 0) {
@@ -747,8 +902,68 @@ function stepVillager(e: Engine, dtMin: number) {
           pushLog(e, "Un gobelin a été vaincu par le villageois.");
         }
         if (v.energy <= 0 && !isSticky(v.status)) v.status = "Actions ralenties (énergie à 0) : combat au ralenti.";
-        return;
+      } else {
+        v.status = `En route : ${label}`;
       }
+    } else if (t.kind === "fightRaid") {
+      const r = e.raiders.find((r) => r.id === (t as any).raidId)!;
+      if (dist(v.x, v.y, r.x, r.y) < 5) {
+        r.hp -= (attackDps(e) / 60) * dt;
+        v.hp -= (4 / 60) * dtMin;
+        v.status = "Vous rattrapez l'éclaireur : combat !";
+        if (r.hp <= 0) {
+          const total = r.loot.reduce((a, l) => a + l.q, 0);
+          for (const l of r.loot) e.clan[l.k] += l.q;
+          e.raiders = e.raiders.filter((rr) => rr.id !== r.id);
+          v.task = { kind: "idle" };
+          v.status = total > 0 ? `Éclaireur intercepté : ${total} ressources récupérées !` : "Éclaireur intercepté !";
+          pushLog(e, total > 0 ? `🛡️ Un éclaireur a été intercepté : le butin (${total} ressources) est rendu au coffre de clan.` : "🛡️ Un éclaireur a été intercepté par le villageois.");
+        }
+        if (v.energy <= 0 && !isSticky(v.status)) v.status = "Actions ralenties (énergie à 0) : combat au ralenti.";
+      } else {
+        v.status = "En route : éclaireur";
+      }
+    } else if (t.kind === "dungeonFight") {
+      const d = e.dungeon!;
+      const def = DUNGEON_DEFS[d.idx];
+      if (dist(v.x, v.y, d.x, d.y) < 7) {
+        if (d.progress > DUNGEON_ROOMS) { v.task = { kind: "idle" }; v.status = "Boss vaincu ! Fouillez le donjon."; }
+        else {
+          const boss = d.progress >= DUNGEON_ROOMS;
+          if (boss) {
+            if (d.bossHp <= 0) d.bossHp = DUNGEON_BOSS_HP;
+            d.bossHp -= (attackDps(e) / 60) * dt;
+            v.hp -= (DUNGEON_BOSS_DPS / 60) * dtMin;
+            v.status = `Combat contre ${def.boss} ! (${Math.max(0, Math.ceil(d.bossHp))} PV)`;
+            if (d.bossHp <= 0) {
+              d.progress = DUNGEON_ROOMS + 1;
+              v.task = { kind: "idle" };
+              pushLog(e, `🏆 ${def.boss} a été vaincu dans ${def.name} !`);
+              pushChat(e, "systeme", `🏆 Le boss du donjon ${def.name} est vaincu ! Fouillez le donjon : un équipement UNIQUE vous attend (${ARTIFACTS[def.loot].label}).`);
+              v.status = "Boss vaincu ! Fouillez le donjon.";
+            }
+          } else if (d.roomHp <= 0) {
+            d.roomHp = DUNGEON_MOB_HP[d.progress];
+            v.status = `Salle ${d.progress + 1} : un monstre surgit !`;
+          } else {
+            d.roomHp -= (attackDps(e) / 60) * dt;
+            v.hp -= (DUNGEON_MOB_DPS / 60) * dtMin;
+            v.status = `Donjon : salle ${d.progress + 1}/${DUNGEON_ROOMS} — monstre ${Math.max(0, Math.ceil(d.roomHp))} PV.`;
+            if (d.roomHp <= 0) {
+              d.progress++;
+              d.roomHp = 0;
+              v.status = d.progress >= DUNGEON_ROOMS ? "Toutes les salles sont vaincues : le BOSS vous attend !" : `Salle ${d.progress} vaincue !`;
+              pushLog(e, `🗡️ Salle ${d.progress}/${DUNGEON_ROOMS} nettoyée dans ${def.name}.`);
+            }
+          }
+          if (v.energy <= 0 && !isSticky(v.status)) v.status = "Actions ralenties (énergie à 0) : combat au ralenti.";
+        }
+      } else {
+        v.status = "En route : donjon";
+      }
+    } else {
+      if (v.energy <= 0 && !isSticky(v.status)) v.status = "Actions ralenties (énergie à 0) : combat au ralenti.";
+      return;
     }
     if (!arrived || detour) { v.status = `En route : ${label}`; return; }
     if (t.kind === "goto" || t.kind === "fight") { v.task = { kind: "idle" }; v.status = "Arrivé."; return; }
@@ -761,14 +976,15 @@ function stepVillager(e: Engine, dtMin: number) {
       v.status = `${n.label} épuisé ! Passez au suivant.`;
       return;
     }
-    if (invTotal(v.inv) >= CARRY_CAP) {
+    if (invTotal(v.inv) >= carryCap(e)) {
       v.task = { kind: "idle" };
-      v.status = "Inventaire PLEIN (10) ! Retournez à la mairie déposer.";
+      v.status = `Inventaire PLEIN (${carryCap(e)}) ! Retournez à la mairie déposer.`;
       return;
     }
-    const rate = skillRate(n.kind, v.xp[n.kind], e);
+    const evMod = e.dayEventId === "pluie" ? 0.5 : e.dayEventId === "fertile" ? 1.5 : 1;
+    const rate = skillRate(n.kind, v.xp[n.kind], e) * evMod;
     const gain = (rate / 60) * dt;
-    const space = CARRY_CAP - invTotal(v.inv);
+    const space = carryCap(e) - invTotal(v.inv);
     let applied = Math.min(gain, space, n.stock);
     if (space - applied < 1e-6) applied = space; // pas de poussière de virgule flottante : le sac se remplit à 10 pile
     v.inv[n.kind] = Math.round((v.inv[n.kind] + applied) * 1000) / 1000;
@@ -780,9 +996,9 @@ function stepVillager(e: Engine, dtMin: number) {
       n.stock = 0;
       v.task = { kind: "idle" };
       v.status = `${n.label} épuisé ! Passez au prochain arbre ou rocher.`;
-    } else if (invTotal(v.inv) >= CARRY_CAP) {
+    } else if (invTotal(v.inv) >= carryCap(e)) {
       v.task = { kind: "idle" };
-      v.status = "Inventaire PLEIN (10) ! Retournez à la mairie déposer.";
+      v.status = `Inventaire PLEIN (${carryCap(e)}) ! Retournez à la mairie déposer.`;
     } else if (v.energy <= 0 && !isSticky(v.status)) {
       v.status = "Actions ralenties (énergie à 0) : repos possible à la mairie ou à la taverne.";
     }
@@ -1038,7 +1254,8 @@ type CtxAction =
   | { kind: "depositMenu"; label: string }
   | { kind: "rest"; label: string }
   | { kind: "craft"; recipe: CraftRecipe; label: string }
-  | { kind: "convert"; label: string };
+  | { kind: "convert"; label: string }
+  | { kind: "dungeon"; label: string };
 
 function contextAction(e: Engine): CtxAction {
   const v = e.villager;
@@ -1087,7 +1304,20 @@ function contextAction(e: Engine): CtxAction {
   for (const a of ALTARS) {
     if (dist(v.x, v.y, a.x, a.y) < 5 && dist(v.x, v.y, a.x, a.y) < bestD && invTotal(v.inv) > 0) {
       bestD = dist(v.x, v.y, a.x, a.y);
-      best = { kind: "convert", label: `Convertir tout (secret) : +${invValue(v.inv).toFixed(2)} 💎` };
+      best = { kind: "convert", label: `Convertir tout (secret) : +${(invValue(v.inv) * (e.dayEventId === "marche" ? 2 : 1)).toFixed(2)} 💎` };
+    }
+  }
+  // Donjon à proximité : y entrer, affronter le boss, ou fouiller le butin
+  if (e.dungeon) {
+    const dd = dist(v.x, v.y, e.dungeon.x, e.dungeon.y);
+    if (dd < 7 && dd < bestD) {
+      bestD = dd;
+      best = {
+        kind: "dungeon",
+        label: e.dungeon.progress > DUNGEON_ROOMS && !e.dungeon.lootTaken ? "Fouiller le donjon (équipement unique !)"
+          : e.dungeon.progress >= DUNGEON_ROOMS ? "Affronter le BOSS du donjon"
+          : `Entrer dans le donjon (salle ${e.dungeon.progress + 1})`,
+      };
     }
   }
   return best;
@@ -1354,6 +1584,33 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
         </g>
       ))}
 
+      {/* Éclaireurs gobelins : voleurs du coffre, visibles dès l'annonce du raid */}
+      {e.raiders.map((r) => (
+        <g key={r.id} opacity={isMayor || seen(r.x, r.y) || near(r.x, r.y) ? 1 : 0}>
+          <circle cx={r.x} cy={r.y} r={2.2} fill="#c07830" stroke="#5a3010" strokeWidth={0.5} />
+          <text x={r.x} y={r.y + 1.8} textAnchor="middle" fontSize={2.6} fill="#fff">{r.phase === "fuite" ? "🎒" : "👺"}</text>
+          {r.phase === "fuite" && <text x={r.x} y={r.y - 3.4} textAnchor="middle" fontSize={2.6} fill="#f0c040">s'enfuit !</text>}
+        </g>
+      ))}
+
+      {/* Donjon : il n'est JAMAIS révélé par les cases découvertes — seulement en
+          s'approchant (ou pour le maire en vue TEST). Une case connue ne le montre pas. */}
+      {e.dungeon && (() => {
+        const d = e.dungeon!;
+        const def = DUNGEON_DEFS[d.idx];
+        const vis = isMayor || near(d.x, d.y);
+        if (!vis) return null;
+        const bossDown = d.progress > DUNGEON_ROOMS;
+        return (
+          <g key="dungeon">
+            <circle cx={d.x} cy={d.y} r={5.5} fill="#2a2438" stroke={bossDown ? "#b070e0" : "#706090"} strokeWidth={0.6} />
+            <text x={d.x} y={d.y + 2.2} textAnchor="middle" fontSize={5.4}>🕳️</text>
+            <text x={d.x} y={d.y + 10} textAnchor="middle" fontSize={2.8} fill="#c8b8e8">{def.name}</text>
+            {bossDown && <text x={d.x} y={d.y - 6.8} textAnchor="middle" fontSize={2.6} fill="#b070e0">boss vaincu 🎁</text>}
+          </g>
+        );
+      })()}
+
     </svg>
   );
 }
@@ -1362,14 +1619,14 @@ function MapView({ e, role, onMapClick, pendingBuild, full }: { e: Engine; role:
 
 function VillagerStatCard({ e }: { e: Engine }) {
   const v = e.villager;
-  const full = invTotal(v.inv) >= CARRY_CAP;
+  const full = invTotal(v.inv) >= carryCap(e);
   return (
     <Card title="Villageois">
       <Bar label="Santé" value={v.hp} max={100} color="#e05a5a" />
       <div className="mt-2" />
       <Bar label="Énergie" value={v.energy} max={100} color="#5ab0f0" />
       <div className="mt-2" />
-      <Bar label={`Porté sur soi (${Math.floor(invTotal(v.inv))}/${CARRY_CAP})`} value={invTotal(v.inv)} max={CARRY_CAP} color="#7ad07a" />
+      <Bar label={`Porté sur soi (${Math.floor(invTotal(v.inv))}/${carryCap(e)})`} value={invTotal(v.inv)} max={carryCap(e)} color="#7ad07a" />
       <div className="mt-2" />
       <Bar label={`Coffre perso à la mairie (${Math.floor(invTotal(v.chest))}/${CHEST_CAP})`} value={invTotal(v.chest)} max={CHEST_CAP} color="#b8c878" />
       <div className="mt-2 text-xs text-white/80">{v.status}</div>
@@ -1390,7 +1647,7 @@ function VillagerChestCard({ e, act }: { e: Engine; act: (a: string, payload?: a
           <span className="flex items-center gap-2">
             <span>{Math.floor(v.chest[k])}</span>
             <button className="rounded bg-white/10 px-2.5 py-1.5 text-[10px] active:bg-white/20 disabled:opacity-30"
-              disabled={!atTown || v.chest[k] < 1 || invTotal(v.inv) >= CARRY_CAP}
+              disabled={!atTown || v.chest[k] < 1 || invTotal(v.inv) >= carryCap(e)}
               onClick={() => act("takeChest", k)}>prendre</button>
           </span>
         </div>
@@ -1447,7 +1704,7 @@ function SkillsCard({ e }: { e: Engine }) {
 function VillagerInvCard({ e }: { e: Engine }) {
   const v = e.villager;
   return (
-    <Card title={`Sur moi (${Math.floor(invTotal(v.inv))}/${CARRY_CAP})`}>
+    <Card title={`Sur moi (${Math.floor(invTotal(v.inv))}/${carryCap(e)})`}>
       {(Object.keys(RES) as ResKey[]).map((k) => (
         <div key={k} className="flex justify-between py-0.5 text-xs">
           <span style={{ color: RES[k].color }}>{RES[k].label}</span>
@@ -1541,11 +1798,12 @@ function AltarCard({ e, act }: { e: Engine; act: (a: string, payload?: any) => v
   return (
     <div className="border-t border-white/10 bg-fuchsia-950/70 px-3 py-2">
       <div className="mb-1 text-[11px] font-semibold text-fuchsia-200">⛩️ Autel des marchands — conversion secrète</div>
+      {e.dayEventId === "marche" && <div className="mb-1 text-[11px] font-semibold text-amber-300">🛒 Marché exceptionnel : tout rapporte double aujourd'hui !</div>}
       {carried.length === 0 && <div className="text-[11px] text-white/50">Votre sac est vide : rien à convertir.</div>}
       <div className="flex flex-wrap gap-2">
         {carried.map((k) => (
           <button key={k} className="rounded-lg bg-fuchsia-900/70 px-2.5 py-1.5 text-[11px] text-white active:bg-fuchsia-800" onClick={() => act("convert", k)}>
-            {RES[k].label} ×{Math.floor(v.inv[k])} → +{(v.inv[k] * PREMIUM_RATE[k]).toFixed(2)} 💎
+            {RES[k].label} ×{Math.floor(v.inv[k])} → +{(v.inv[k] * PREMIUM_RATE[k] * (e.dayEventId === "marche" ? 2 : 1)).toFixed(2)} 💎
           </button>
         ))}
       </div>
@@ -2061,6 +2319,11 @@ function App() {
           v.inv = zeroInv();
           v.status = "Conversion secrète effectuée à l'autel.";
         }
+        else if (c.kind === "dungeon") {
+          const d = eng.dungeon!;
+          if (d.progress > DUNGEON_ROOMS && !d.lootTaken) act("dungeonLoot");
+          else act("dungeonFight");
+        }
         break;
       }
       case "rest": v.task = { kind: "rest" }; break;
@@ -2094,7 +2357,7 @@ function App() {
       }
       case "takeChest": {
         const k = payload as ResKey;
-        const space = CARRY_CAP - invTotal(v.inv);
+        const space = carryCap(eng) - invTotal(v.inv);
         const q = Math.min(Math.floor(v.chest[k]), space);
         if (q > 0) { v.chest[k] -= q; v.inv[k] += q; }
         break;
@@ -2103,9 +2366,10 @@ function App() {
         const k = payload as ResKey;
         const qty = Math.floor(v.inv[k]);
         if (qty > 0) {
-          v.premiumLocked += qty * PREMIUM_RATE[k];
+          const mult = eng.dayEventId === "marche" ? 2 : 1;
+          v.premiumLocked += qty * PREMIUM_RATE[k] * mult;
           v.inv[k] -= qty;
-          v.status = "Conversion secrète effectuée à l'autel.";
+          v.status = mult === 2 ? "Conversion effectuée : marché exceptionnel, double premium !" : "Conversion secrète effectuée à l'autel.";
         }
         break;
       }
@@ -2231,6 +2495,49 @@ function App() {
         pushLog(eng, `🌾 Le maire a fait ressemer le champ (${FIELD_RESEED_COST} pains du coffre de clan, ${FIELD_RESEED_MIN} min).`);
         break;
       }
+      case "payTribute": {
+        const n = Math.max(0, eng.waveIdx);
+        const c = tributeCost(n);
+        if (eng.waveState !== "warned") { m.status = "Aucune attaque à repousser par le tribut."; break; }
+        if (eng.clan.ble < c.ble || eng.clan.pierre < c.pierre) { m.status = `Tribut impossible : il manque des ressources (il faut ${c.ble} pains + ${c.pierre} pierre au coffre de clan).`; break; }
+        eng.clan.ble -= c.ble;
+        eng.clan.pierre -= c.pierre;
+        eng.waveState = "none";
+        eng.camps = [];
+        pushLog(eng, `💰 Le tribut a été payé (${c.ble} pains + ${c.pierre} pierre) : la vague ${n + 1} fait demi-tour.`);
+        pushChat(eng, "systeme", "💰 Le maire a payé le tribut : les gobelins renoncent à attaquer aujourd'hui. Mais ils reviendront dans 3 jours, et le tribut sera plus cher.");
+        break;
+      }
+      case "dungeonFight": {
+        const d = eng.dungeon;
+        if (!d) break;
+        if (v.hp <= 0) break;
+        if (dist(v.x, v.y, d.x, d.y) >= 7) { v.status = "Approchez-vous du donjon pour y entrer."; break; }
+        v.task = { kind: "dungeonFight" };
+        v.status = d.progress >= DUNGEON_ROOMS ? "Vous affrontez le boss du donjon !" : "Vous entrez dans le donjon...";
+        break;
+      }
+      case "dungeonLeave": {
+        if (v.task.kind === "dungeonFight") { v.task = { kind: "idle" }; v.status = "Vous sortez du donjon, blessé mais vivant."; }
+        break;
+      }
+      case "dungeonLoot": {
+        const d = eng.dungeon;
+        if (!d || d.lootTaken || d.progress <= DUNGEON_ROOMS) break;
+        if (dist(v.x, v.y, d.x, d.y) >= 7) { v.status = "Revenez au donjon pour le fouiller."; break; }
+        d.lootTaken = true;
+        const def = DUNGEON_DEFS[d.idx];
+        if (!eng.artifacts.includes(def.loot)) eng.artifacts.push(def.loot);
+        eng.clan.fer += 6;
+        eng.clan.lingotFer += 2;
+        v.task = { kind: "idle" };
+        pushLog(eng, `🎁 Donjon pillé : ${ARTIFACTS[def.loot].label} (équipement UNIQUE) ! +6 fer et +2 lingots de fer au coffre de clan.`);
+        pushChat(eng, "systeme", `🎁 Le donjon ${def.name} a été pillé : équipement unique obtenu — ${ARTIFACTS[def.loot].icon} ${ARTIFACTS[def.loot].label} (${ARTIFACTS[def.loot].desc}). Effet permanent !`);
+        v.status = `Butin : ${ARTIFACTS[def.loot].label} (équipement unique, effet permanent) !`;
+        eng.dungeon = null;
+        pushLog(eng, "🕳️ Le donjon vidé s'effondre et disparaît à jamais.");
+        break;
+      }
       case "repairWall": {
         const segId = payload as WallSegId;
         const b = eng.builds.find((x) => x.bld === `muraille${segId}`);
@@ -2327,6 +2634,7 @@ function App() {
       const n = eng.nodes.find((n) => dist(x, y, n.x, n.y) < 4);
       if (n) { setNodeSel(n.id); setModal("gisement"); return; }
     }
+    if (eng.dungeon && dist(x, y, eng.dungeon.x, eng.dungeon.y) < 6) { setModal("donjon"); return; }
     if (wallClick(x, y)) { setModal("muraille"); return; }
   };
 
@@ -2350,6 +2658,7 @@ function App() {
         return;
       }
       if (bldClick(eng, x, y)) return;
+      if (eng.dungeon && dist(x, y, eng.dungeon.x, eng.dungeon.y) < 6) { setModal("donjon"); return; }
       if (wallClick(x, y)) { setModal("muraille"); return; }
       m.status = "Choisissez une construction dans 📜 Ordres, puis touchez la carte pour la placer.";
     } else {
@@ -2362,6 +2671,10 @@ function App() {
       }
       const g = eng.goblins.find((g) => dist(x, y, g.x, g.y) < 4);
       if (g) { v.task = { kind: "fight", goblinId: g.id }; return; }
+      const rd = eng.raiders.find((r) => dist(x, y, r.x, r.y) < 4);
+      if (rd) { v.task = { kind: "fightRaid", raidId: rd.id }; return; }
+      // Donjon : on ne peut le toucher qu'une fois à proximité (il n'est jamais visible de loin)
+      if (eng.dungeon && dist(x, y, eng.dungeon.x, eng.dungeon.y) < 6 && dist(eng.dungeon.x, eng.dungeon.y, v.x, v.y) < 12) { setModal("donjon"); return; }
       const n = eng.nodes.find((n) => dist(x, y, n.x, n.y) < 3.5 && eng.revealed.has(tileKey(n.x, n.y)));
       const target = n ? { x: n.x, y: n.y } : { x, y };
       const label = n ? n.label : "exploration";
@@ -2426,11 +2739,32 @@ function App() {
                 📜 Ordre du maire : {e.order.text}
               </div>
             )}
-            {e.waveState === "warned" && (
-              <div className="rounded-lg border border-red-500/60 bg-red-950/90 p-2 text-[11px] font-semibold text-red-200">
-                ⚠️ Attaque de gobelins à 20h00 ! Préparez-vous.
-              </div>
-            )}
+            {(() => {
+              const ev = DAY_EVENTS.find((ev) => ev.id === e.dayEventId);
+              if (!ev || ev.id === "calme") return null;
+              return (
+                <div className="rounded-lg border border-sky-500/50 bg-sky-950/80 p-2 text-[11px] font-semibold text-sky-200">
+                  📅 {ev.label} : {ev.desc}
+                </div>
+              );
+            })()}
+            {e.waveState === "warned" && (() => {
+              const c = tributeCost(Math.max(0, e.waveIdx));
+              const peutPayer = e.clan.ble >= c.ble && e.clan.pierre >= c.pierre;
+              return (
+                <div className="rounded-lg border border-red-500/60 bg-red-950/90 p-2 text-[11px] font-semibold text-red-200">
+                  ⚠️ Attaque de gobelins à 20h00 ! Préparez-vous.
+                  <div className="mt-1 font-normal text-white/70">Tribut possible : {c.ble} pains + {c.pierre} pierre, et la vague fait demi-tour (elles reviennent plus gourmandes).</div>
+                  {role === "maire" && (
+                    <button className="mt-1 w-full rounded-lg bg-amber-800/80 px-3 py-2 text-[11px] text-white active:bg-amber-700 disabled:opacity-40"
+                      disabled={!peutPayer}
+                      onClick={() => act("payTribute")}>
+                      💰 Payer le tribut ({c.ble} 🍞 + {c.pierre} 🪨){!peutPayer && " — coffre de clan insuffisant"}
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             {e.waveState === "active" && (
               <div className="rounded-lg border border-red-500/60 bg-red-950/90 p-2 text-[11px] font-semibold text-red-100">
                 🧟 La horde descend de la montagne ! Touchez les gobelins pour les intercepter.
@@ -2472,7 +2806,7 @@ function App() {
           <div className="flex items-center gap-3 border-t border-white/10 bg-black/70 px-3 py-1.5 text-[10px]">
             <span>❤️ {Math.round(e.villager.hp)}</span>
             <span>⚡ {Math.round(e.villager.energy)}</span>
-            <span>🎒 {Math.floor(invTotal(e.villager.inv))}/{CARRY_CAP}</span>
+            <span>🎒 {Math.floor(invTotal(e.villager.inv))}/{carryCap(e)}</span>
             <span>💎 {e.villager.premiumLocked.toFixed(2)}</span>
           </div>
         ) : (
@@ -2514,6 +2848,15 @@ function App() {
               <VillagerInvCard e={e} />
               <VillagerStatCard e={e} />
               <SkillsCard e={e} />
+              {e.artifacts.length > 0 && (
+                <Card title="Équipements uniques (donjons)">
+                  {e.artifacts.map((a) => (
+                    <div key={a} className="py-0.5 text-xs">
+                      {ARTIFACTS[a].icon} <b>{ARTIFACTS[a].label}</b> — {ARTIFACTS[a].desc}
+                    </div>
+                  ))}
+                </Card>
+              )}
             </div>
           </Modal>
         )}
@@ -2587,6 +2930,51 @@ function App() {
             <div className="mt-1 text-[11px] text-white/50">Les pictogrammes du maire (📍⚠️⛏️), les campements gobelins et le programme de construction y sont visibles. Touchez la carte pour envoyer le villageois à cet endroit (zones connues seulement), ou le chantier en pointillés pour voir son avancement.</div>
           </Modal>
         )}
+        {/* Donjon : progression, entrée, boss et butin (tap sur le trou sur la carte) */}
+        {modal === "donjon" && e.dungeon && (() => {
+          const d = e.dungeon;
+          const def = DUNGEON_DEFS[d.idx];
+          const boss = d.progress > DUNGEON_ROOMS;
+          const atD = dist(e.villager.x, e.villager.y, d.x, d.y) < 7;
+          const isV = role === "villageois";
+          const loot = ARTIFACTS[def.loot];
+          return (
+            <Modal title={`🕳️ ${def.name}`} onClose={() => setModal(null)}>
+              <div className="text-sm">{def.desc}</div>
+              <div className="mt-2 text-xs">Boss : <b>{def.boss}</b></div>
+              {boss ? (
+                d.lootTaken ? (
+                  <div className="mt-2 text-sm text-emerald-400">Le donjon a été pillé.</div>
+                ) : (
+                  <div className="mt-2 text-sm">Le boss est vaincu ! Un équipement <b>unique</b> attend : <b>{loot.icon} {loot.label}</b> — {loot.desc}.</div>
+                )
+              ) : (
+                <div className="mt-2 text-sm">
+                  Progression : <b>{d.progress}/{DUNGEON_ROOMS}</b> salles vaincues
+                  {d.roomHp > 0 ? ` — monstre de la salle ${d.progress + 1} : ${Math.max(0, Math.ceil(d.roomHp))} PV` : d.progress >= DUNGEON_ROOMS ? " — le BOSS vous attend !" : ""}.
+                </div>
+              )}
+              {isV && boss && !d.lootTaken && (
+                <button className={`mt-3 w-full rounded-lg px-4 py-2.5 font-semibold active:brightness-125 ${atD ? "bg-fuchsia-700" : "bg-white/10 text-white/40"}`} disabled={!atD} onClick={() => act("dungeonLoot")}>
+                  🎁 Fouiller le donjon{atD ? "" : " (approchez-vous)"}
+                </button>
+              )}
+              {isV && !boss && (
+                <button className={`mt-3 w-full rounded-lg px-4 py-2.5 font-semibold active:brightness-125 ${atD ? "bg-violet-700" : "bg-white/10 text-white/40"}`} disabled={!atD} onClick={() => act("dungeonFight")}>
+                  {atD ? (d.progress >= DUNGEON_ROOMS ? "⚔️ Affronter le boss" : d.roomHp > 0 ? "⚔️ Continuer le combat" : "⚔️ Entrer dans le donjon") : "Trop loin : approchez-vous d'abord"}
+                </button>
+              )}
+              {isV && !boss && d.roomHp > 0 && atD && (
+                <button className="mt-2 w-full rounded-lg bg-white/10 px-4 py-2 text-sm active:bg-white/20" onClick={() => act("dungeonLeave")}>
+                  ↩️ Sortir du donjon (le monstre récupère)
+                </button>
+              )}
+              {!isV && <div className="mt-2 text-[11px] text-white/50">Le maire ne combat pas : marquez le donjon d'un pictogramme (🗺️) pour guider le villageois vers l'entrée.</div>}
+              <div className="mt-2 text-[11px] text-white/50">Il s'enfoncera sous terre dans {Math.max(0, Math.ceil((d.expiresAt - e.clock) / 1440))} jour(s). Aucun donjon n'est visible sur les cases déjà découvertes : il surgit de terre.</div>
+            </Modal>
+          );
+        })()}
+
         {/* TEST (à retirer) : fiche d'un gisement consulté par le maire sur la carte */}
         {modal === "gisement" && (() => {
           const n = e.nodes.find((nn) => nn.id === nodeSel);
@@ -2623,6 +3011,9 @@ function App() {
                 <li>⛩️ <b>Trois autels</b> à des distances croissantes (un proche du village, un à mi-distance, un au plus loin), que vous découvrez en marchant : convertir vos ressources en premium y est <b>secret</b>... mais marcher vers un autel ressemble à marcher vers un gisement voisin.</li>
                 <li>🟡 <b>Maire</b> : même vue que le villageois (brouillard compris, carte 10× plus vaste avec caméra qui suit), plus l'onglet 🗺️ <b>Carte</b> : la carte complète, où il place ses pictogrammes visibles de tous et ses constructions. Dans 📜 Ordres, il fixe son <b>programme de construction</b> (le projet n°1 s'affiche au village avec les ressources à réunir) et donne des <b>ordres</b> (avec la raison), visibles en bandeau. Il reste à la mairie ; le coffre de clan finance.</li>
                 <li>🧟 <b>Objectif</b> : tenir un mois, jusqu'à la fin du jour 30. Le jour 2 à 14h00, des <b>campements gobelins</b> apparaissent sur la carte : on voit d'où la vague va arriver, elle attaque à 20h00. Puis les vagues reviennent <b>toutes les 3 jours</b>, de plus en plus nombreuses et coriaces (camps à des endroits différents). Murailles réparées, tours de guet renforcées et armes forgées sont la clé. Si le maire meurt, tout le monde perd.</li>
+                <li>📅 <b>Événements quotidiens</b> : chaque matin apporte son tirage (pluie, marché exceptionnel, tournée générale, journée fertile...), annoncé dans le bandeau et le chat.</li>
+                <li>👺 <b>Éclaireurs et tribut</b> : entre les vagues, des éclaireurs gobelins tentent de voler le coffre de clan — touchez-les pour les intercepter et récupérer le butin. Avant une attaque, le maire peut aussi <b>payer un tribut</b> (pains + pierre, de plus en plus cher) pour que la vague fasse demi-tour.</li>
+                <li>🕳️ <b>Donjons</b> : plusieurs fois dans le mois, un donjon <b>sort de terre</b> quelque part (annoncé au chat, il s'enfonce au bout de 4 jours). Aucune icône ne le trahit — même sur une case déjà découverte : il faut tomber dessus en marchant, ou attendre que le maire le marque d'un pictogramme. Le villageois y affronte 3 salles de monstres puis un <b>boss</b> ; le vaincre rapporte un <b>équipement UNIQUE à effet permanent</b> (Croc du Roi x7, Bottes du coureur, Sac sans fond) et du fer.</li>
               </ul>
               <button className="mt-5 w-full rounded-lg bg-emerald-700 px-4 py-3 font-semibold active:bg-emerald-600" onClick={() => setStarted(true)}>
                 Commencer
@@ -2637,6 +3028,7 @@ function App() {
   );
 }
 
+// Boot (généré) :
 __ronmStage(95, "Lancement du village…");
 ReactDOM.createRoot(document.getElementById("root")!).render(React.createElement(App));
 (window as any).__ronmReady();
